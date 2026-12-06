@@ -25,12 +25,12 @@ use crate::v3::{
 /// returned, so an event that changed since comes back as HTTP 412
 /// rather than vanishing.
 ///
-/// After a lost connection, a 412 (with `if_match`) or a 404 or a 410
-/// (without) may answer the caller's own deletion: io-http's layer
-/// resends a DELETE once on a new connection when a reused one fails
-/// before any byte of the response, and a first attempt that landed
-/// moved the etag or left nothing to delete. Read the event again before
-/// concluding.
+/// A DELETE lost with a reused connection fails with the network error
+/// that lost it, written once: io-http's layer never sends a write again,
+/// since its first attempt may have landed. Read the event again before
+/// deleting it again: a landed deletion moved the etag or left nothing to
+/// delete, and a second one fails with a 412 (with `if_match`) or a 404 or
+/// a 410 (without).
 pub async fn gcal_event_delete<V: Yields<HttpSend>>(
     io: Io<V>,
     http_auth: &SecretString,

@@ -17,11 +17,11 @@ use crate::v3::send::{GcalNoResponse, GcalSendError, gcal_api_url, gcal_request,
 /// This only unsubscribes the user; the calendar itself and its events
 /// are left untouched.
 ///
-/// A 404 or a 410 after a lost connection may answer the caller's own
-/// deletion: io-http's layer resends a DELETE once on a new connection
-/// when a reused one fails before any byte of the response, and a first
-/// attempt that landed left nothing for the second to delete. Read the
-/// entry again before concluding.
+/// A DELETE lost with a reused connection fails with the network error
+/// that lost it, written once: io-http's layer never sends a write again,
+/// since its first attempt may have landed. Read the entry again before
+/// deleting it again: a landed deletion left nothing to delete, and a
+/// second one fails with a 404 or a 410.
 pub async fn gcal_calendar_list_entry_delete<V: Yields<HttpSend>>(
     io: Io<V>,
     http_auth: &SecretString,

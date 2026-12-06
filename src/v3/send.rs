@@ -176,11 +176,12 @@ impl GcalSendError {
     /// Whether the error is a failed entity tag guard (412), meaning
     /// the resource moved since the etag the write carried was read.
     ///
-    /// A 412 after a lost connection may come from the caller's own
-    /// write: io-http's layer resends a PUT or a DELETE once on a new
-    /// connection when a reused one fails before any byte of the response,
-    /// and a first attempt that landed moved the etag the second carries.
-    /// Read the resource again before taking it for a concurrent change.
+    /// A PUT or a DELETE lost with a reused connection is never sent again
+    /// by io-http's layer: it fails with the network error that lost it,
+    /// written once, since its first attempt may have landed. A caller
+    /// sending it again after such a loss reads a 412 from its own landed
+    /// write, which moved the etag the second carries: read the resource
+    /// again before sending the write again.
     pub fn is_precondition_failed(&self) -> bool {
         matches!(self.status(), Some(412))
     }

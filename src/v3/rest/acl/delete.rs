@@ -14,11 +14,11 @@ use crate::v3::send::{GcalNoResponse, GcalSendError, gcal_api_url, gcal_request,
 ///
 /// Sends the `acl.delete` request for the given calendar and rule id.
 ///
-/// A 404 or a 410 after a lost connection may answer the caller's own
-/// deletion: io-http's layer resends a DELETE once on a new connection
-/// when a reused one fails before any byte of the response, and a first
-/// attempt that landed left nothing for the second to delete. Read the
-/// rule again before concluding.
+/// A DELETE lost with a reused connection fails with the network error
+/// that lost it, written once: io-http's layer never sends a write again,
+/// since its first attempt may have landed. Read the rule again before
+/// deleting it again: a landed deletion left nothing to delete, and a
+/// second one fails with a 404 or a 410.
 pub async fn gcal_acl_rule_delete<V: Yields<HttpSend>>(
     io: Io<V>,
     http_auth: &SecretString,
