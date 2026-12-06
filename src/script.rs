@@ -12,9 +12,7 @@ use io_free::{
     pump::{Pump, PumpState},
 };
 use io_http::{
-    coroutine::{
-        Http, HttpOutput, HttpRedirectDecideParams, HttpRedirectDecision, HttpSendError, HttpYield,
-    },
+    coroutine::{Http, HttpOutput, HttpRedirectDecideParams, HttpSendError, HttpYield},
     rfc9110::{request::HttpRequest, response::HttpResponse, status::HttpStatusCode},
 };
 
@@ -126,15 +124,6 @@ pub(crate) fn send_with(status: u16, headers: &[(&str, &str)]) -> HttpOutput<'st
 /// A reply to `HttpSend`: the host failed it.
 pub(crate) fn fail(err: HttpSendError) -> HttpOutput<'static> {
     HttpOutput::Send(Err(err))
-}
-
-/// A reply to `HttpRedirectDecide`: the host decided `decision`.
-///
-/// No Calendar coroutine asks a decision: the helper keeps the shape the
-/// family's scripted hosts share.
-#[allow(dead_code)]
-pub(crate) fn decide(decision: HttpRedirectDecision) -> HttpOutput<'static> {
-    HttpOutput::RedirectDecide(decision)
 }
 
 /// A response of `status` carrying `headers` and `body`.

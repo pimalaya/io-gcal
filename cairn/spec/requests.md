@@ -33,10 +33,10 @@ An `Authorization` value or a content type holding a control character (CR, LF, 
 - THEN it completes with `InvalidRequest` naming `Authorization`, and asks nothing
 
 ### Requirement: A refusal keeps what the server said
-A non-2xx answer SHALL come back as `GcalSendError::Api` carrying a `GcalApiError`: the status (`error.code`, else the HTTP status), the message (else the raw body), the reasons of `error.errors[]` in order, the canonical `error.status`, the reasons of `error.details[]` and the delay the server asks for (the `Retry-After` header in seconds, else the `retryDelay` of `error.details[]`, a date or a malformed value reading as none). It SHALL NOT carry whether the connection can be reused: connections are the host's. A part of the envelope in an unexpected shape SHALL NOT cost the rest.
+A non-2xx answer SHALL come back as `GcalSendError::Api` carrying a boxed `GcalApiError`: the status (`error.code`, else the HTTP status), the message (else the raw body), the reasons of `error.errors[]` in order, the canonical `error.status`, the reasons of `error.details[]` the delay the server asks for (the `Retry-After` header in seconds, else the `retryDelay` of `error.details[]`, a date or a malformed value reading as none), and the method of the request, as sent; `GcalApiError::parse`, which reads a body alone, SHALL leave the method empty. It SHALL NOT carry whether the connection can be reused: connections are the host's. A part of the envelope in an unexpected shape SHALL NOT cost the rest.
 
 ### Requirement: A caller tells the refusals apart without reading the message
-`is_rate_limited` SHALL be true for a 429, a `RESOURCE_EXHAUSTED` status, and a 403 whose reason is `rateLimitExceeded`, `userRateLimitExceeded`, `quotaExceeded` or `RATE_LIMIT_EXCEEDED`, and false for `dailyLimitExceeded`, which waiting does not lift. `is_retryable` SHALL be true for a rate limit and for a 500, 502, 503 or 504. `is_sync_token_expired` SHALL be true for every 410 but the one whose reason is `deleted`, which speaks of a resource that is gone and not of the token: `fullSyncRequired`, `updatedMinTooLongAgo`, a reason this crate does not know and no reason at all SHALL all read as an expired token, since a new baseline loses nothing and a missed expiry stalls the sync for good. `is_not_found` SHALL be true for a 404 and `is_precondition_failed` for a 412.
+`is_rate_limited` SHALL be true for a 429, a `RESOURCE_EXHAUSTED` status, and a 403 whose reason is `rateLimitExceeded`, `userRateLimitExceeded`, `quotaExceeded` or `RATE_LIMIT_EXCEEDED`, and false for `dailyLimitExceeded`, which waiting does not lift. `is_retryable` SHALL be true for a rate limit whatever the method, Google having taken none of it, and for a 500, 502, 503 or 504 only when the method is safe (GET, HEAD, OPTIONS, TRACE): a write answered by a 5xx may have landed, and sent again could apply twice or read as a 404 or a 412; an empty method SHALL read as a write. `is_sync_token_expired` SHALL be true for every 410 but the one whose reason is `deleted`, which speaks of a resource that is gone and not of the token: `fullSyncRequired`, `updatedMinTooLongAgo`, a reason this crate does not know and no reason at all SHALL all read as an expired token, since a new baseline loses nothing and a missed expiry stalls the sync for good. `is_not_found` SHALL be true for a 404 and `is_precondition_failed` for a 412.
 
 #### Scenario: A burst over the quota
 - GIVEN a 403 whose `errors[0].reason` is `rateLimitExceeded`, with a `Retry-After: 120` header
@@ -52,6 +52,11 @@ A non-2xx answer SHALL come back as `GcalSendError::Api` carrying a `GcalApiErro
 - GIVEN a 410 whose reason is `somethingNew`, or that gives none
 - WHEN the exchange completes
 - THEN the error is an expired sync token
+
+#### Scenario: A deletion answered 503
+- GIVEN `gcal_calendar_delete` answered 503
+- WHEN the caller asks `is_retryable`
+- THEN it is false, while a `calendars.get` answered 503 and a deletion answered 429 are worth sending again
 
 ### Requirement: Every method is an async fn asking HttpSend
 Every coroutine SHALL be a plain `async fn` on io-free taking `Io<V>`, the `Authorization` header value as a `&SecretString`, then the method's own arguments, and SHALL bound its vocabulary by `Yields<HttpSend>` only, so that a host answers it with io-http's layer or with an HTTP stack of its own. Every call SHALL go through one exchange, `gcal_send`, asking one `HttpSend` with the default `NetProfile` and body bound; a coroutine failing before its request (an id refused, an etag refused, a required field missing, a body that does not serialize, a credential refused) SHALL ask nothing. No output SHALL carry `keep_alive`: connections are the host's.
@@ -77,3 +82,11 @@ The exchange SHALL log the request URL through io-http's `HttpUrlLog`: its useri
 
 ### Requirement: Request bodies are never logged
 No coroutine SHALL log the event, the calendar, the ACL rule, the calendar list entry, the channel or the free/busy query it sends, at any level. The event, calendar, rule, entry or channel the server returns SHALL be traced with the parsed response at completion (`trace!("out: ...")`).
+
+### Requirement: An error message says its own level once
+Every error SHALL be written by hand, with its own `Display` and `Error`, and no derive crate. A `Display` SHALL never print the error it wraps, which `source()` alone returns, so that a chain walked through `source()` says each level once; a variant holding only a cause opaque to the caller (the reason of `GcalSendError::InvalidRequest`) MAY print it. A transparent variant (`GcalSendError::Api`, both variants of `GcalClientError`) SHALL show its inner error's message and hand on its inner error's source.
+
+#### Scenario: A connection that could not open
+- GIVEN `GcalSendError::Send` holding io-http's `HttpSendError::Connect`
+- WHEN its chain is walked through `source()`
+- THEN it reads "Calendar HTTP request failed", then io-http's "HTTP send failed: cannot connect", then the network error, no message repeating another

@@ -17,24 +17,21 @@ This repository follows [Cairn](https://github.com/pimalaya/cairn): a living spe
 
 ## Feature matrix
 
-io-gcal follows the standard layered split (no_std resource types, the I/O-free coroutines behind the `client` feature, then the std client behind the `std` feature, implying `client`), plus a vendored switch compiling the TLS dependencies from source:
+io-gcal follows the standard layered split: no_std resource types, the I/O-free coroutines and the client trait pair behind the `client` feature, then the std client behind the `std` feature, implying `client`, plus `ical` for the iCalendar projection. The crate picks no TLS provider: an application enables one on pimalaya-stream (`rustls-ring`, `rustls-aws` or `native-tls`).
 
 ```sh
-cargo build --no-default-features                        # resource types only, no std leak
-cargo build --no-default-features --features client      # coroutines, still no_std
-cargo build --no-default-features --features std         # light client, no TLS deps
-cargo build                                              # full client (rustls-ring by default)
-cargo build --no-default-features --features rustls-aws  # full client, aws-lc-rs crypto
-cargo build --no-default-features --features native-tls  # full client, platform TLS
-cargo build --features vendored                          # vendored TLS dependencies
+cargo build --no-default-features                    # resource types only, no std leak
+cargo build --no-default-features --features client  # coroutines and client traits, still no_std
+cargo build                                          # std client (client + std)
+cargo build --features ical                          # plus the iCalendar projection
 ```
 
 ## Tests
 
-The default suite is fully offline: every coroutine is driven against an in-memory stream replaying a canned HTTP response, so no network access nor OAuth token is required.
+The default suite is fully offline: every coroutine runs against a scripted host or inside io-http's real layer over a canned HTTP response, so no network access nor OAuth token is required.
 
 ```sh
-cargo test
+cargo test --all-features
 ```
 
 The suites under tests/ mirror the source tree, one file per resource plus the cross-cutting ones:
@@ -42,15 +39,16 @@ The suites under tests/ mirror the source tree, one file per resource plus the c
 | Suite               | What it covers                                                                                     |
 |---------------------|-----------------------------------------------------------------------------------------------------|
 | tests/common/mod.rs | The scripted-coroutine harness: canned responses in, request bytes and terminal value out            |
-| tests/send.rs       | The transport: the authorized request, the error envelope, the redirect refusal, the keep-alive flag  |
+| tests/send.rs       | The exchange: the authorized request, the error envelope, the redirect refusal, what is worth sending again |
 | tests/query.rs      | The query serializer: what reaches the URL and what deliberately does not                            |
+| tests/paths.rs      | The request path: every id one encoded segment, an id naming no segment refused                      |
 | tests/acl.rs, calendar_list.rs, calendars.rs, channels.rs, colors.rs, events.rs, freebusy.rs, settings.rs | One file per resource: every method's request line, query parameters, body and parsed response, plus the validation each constructor applies and the wire spelling of every enum |
-| tests/client.rs     | The std client over a scripted stream, including its error paths                                     |
+| tests/client.rs     | The client trait pair over a scripted implementor, its error paths and the std client's `Debug`     |
 | tests/google.rs     | The live tests, ignored by default                                                                   |
 
 A test asserts on the request as written on the wire, since the query keys are camelCase and a silent rename is exactly the kind of regression the offline suite exists to catch.
 
-tests/google.rs holds two ignored end-to-end tests against the live Calendar API, both needing a TLS feature and a `GCAL_ACCESS_TOKEN` environment variable. `account` only reads and is satisfied by the https://www.googleapis.com/auth/calendar.readonly scope; `calendar` walks the whole CRUD surface on a throwaway secondary calendar, needs the https://www.googleapis.com/auth/calendar scope, and deletes that calendar however the run ends:
+tests/google.rs holds two ignored end-to-end tests against the live Calendar API, both needing a `GCAL_ACCESS_TOKEN` environment variable (or a service account key, see below). `account` only reads and is satisfied by the https://www.googleapis.com/auth/calendar.readonly scope; `calendar` walks the whole CRUD surface on a throwaway secondary calendar, needs the https://www.googleapis.com/auth/calendar scope, and deletes that calendar however the run ends:
 
 ```sh
 GCAL_ACCESS_TOKEN=<token> cargo test --test google -- --ignored
@@ -84,7 +82,7 @@ cargo-tarpaulin ships in the devshell, so the number CI reports can be reproduce
 cargo tarpaulin --engine llvm --out Stdout
 ```
 
-The offline suites cover 97% of the lines. What is left out is `GcalClientStd::connect`, which opens a real TCP and TLS connection to www.googleapis.com and therefore cannot run offline, plus a handful of lines inside generic functions that the llvm instrumentation attributes to no test even though the suites demonstrably execute them. Do not reshape the code to chase those.
+The offline suites cover 97% of the lines. What is left out is the std client's own network path, `GcalClientStd` answering over a real TCP and TLS connection to www.googleapis.com, which cannot run offline, plus a handful of lines inside generic functions that the llvm instrumentation attributes to no test even though the suites demonstrably execute them. Do not reshape the code to chase those.
 
 ## CI
 

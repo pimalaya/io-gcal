@@ -46,9 +46,9 @@
 //! [`HttpLayer`]: io_http::layer::HttpLayer
 //! [`HttpClientStd`]: io_http::client::HttpClientStd
 
-use core::future::Future;
 #[cfg(feature = "std")]
-use core::{fmt, time::Duration};
+use core::time::Duration;
+use core::{fmt, future::Future};
 
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
@@ -56,7 +56,7 @@ use alloc::{string::String, vec::Vec};
 
 use io_free::io::Io;
 #[cfg(feature = "std")]
-use io_http::client::{HttpClient, HttpClientError, HttpClientStd};
+use io_http::client::{HTTP_READ_TIMEOUT, HttpClient, HttpClientError, HttpClientStd};
 use io_http::{
     coroutine::{Http, HttpSendError, http_send_error},
     rfc9110::request::HttpRequest,
@@ -65,7 +65,6 @@ use io_http::{
 use pimalaya_stream::{net::NetHost, proxy::Proxy, tls::Tls};
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
-use thiserror::Error;
 
 use crate::v3::{
     rest::{
@@ -124,26 +123,42 @@ use crate::v3::{
 /// The vocabulary token every client method runs with.
 pub const IO: Io<Http> = Io::new();
 
-/// How long a read of [`GcalClientStd`] waits for the server, by
-/// default: 60 s, as across the family.
-#[cfg(feature = "std")]
-#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
-pub const GCAL_READ_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// Errors returned by the client surfaces.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum GcalClientError {
     /// A Calendar exchange failed.
-    #[error(transparent)]
-    Send(#[from] GcalSendError),
+    Send(GcalSendError),
     /// The implementor's own transport failed.
     ///
-    /// [`GcalClientStd`] answers its network failures to the coroutine,
-    /// so they come back in its error; this variant is for failures
-    /// outside any coroutine, such as a JNI upcall or a runtime-specific
-    /// socket error.
-    #[error(transparent)]
+    /// [`GcalClientStd`] answers its network failures to the
+    /// coroutine, so they come back in its error; this variant is for
+    /// failures outside any coroutine, such as a JNI upcall or a
+    /// runtime-specific socket error.
     Transport(Box<dyn core::error::Error + Send + Sync>),
+}
+
+impl fmt::Display for GcalClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Send(err) => fmt::Display::fmt(err, f),
+            Self::Transport(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl core::error::Error for GcalClientError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Send(err) => err.source(),
+            Self::Transport(err) => err.source(),
+        }
+    }
+}
+
+impl From<GcalSendError> for GcalClientError {
+    fn from(err: GcalSendError) -> Self {
+        Self::Send(err)
+    }
 }
 
 impl GcalClientError {
@@ -228,9 +243,22 @@ macro_rules! gcal_client_methods {
         /// [`HttpRedirectDecide`] first, which the host answers to decide;
         /// none here does.
         ///
+        /// A host may resend a safe request: io-http's layer, which
+        /// [`GcalClientStd`] runs, sends a GET once more on a new
+        /// connection when a reused one fails before any byte of the
+        /// response. It never sends a write again: a PUT, a PATCH, a POST
+        /// or a DELETE lost that way is written once and fails with the
+        /// network error that lost it, which
+        /// [`GcalClientError::http_send_error`] finds. Its first attempt
+        /// may have landed, so read the resource again before sending it
+        /// again: sent again, a landed [`event_delete`] reads as a 404 or
+        /// a 410, a landed [`event_update`] guarded by an etag as a 412.
+        ///
         /// The trait is not dyn-compatible, because [`run`] is generic.
         ///
         /// [`run`]: Self::run
+        /// [`event_delete`]: Self::event_delete
+        /// [`event_update`]: Self::event_update
         /// [`HttpSend`]: io_http::coroutine::HttpSend
         /// [`HttpRedirectDecide`]: io_http::coroutine::HttpRedirectDecide
         /// [`HttpYield::set_profile`]: io_http::coroutine::HttpYield::set_profile
@@ -284,10 +312,12 @@ macro_rules! gcal_client_methods {
         /// bound: a blocking call returns a value, and requiring `Send`
         /// there would exclude a client built on a thread-affine handle.
         ///
-        /// What [`GcalClient`] says of the profile, of the read deadline
-        /// and of redirects holds here: a host stamps the profile
-        /// ([`HttpYield::set_profile`]), bounds each read, and hands a 3xx
-        /// response back unchanged, never following it.
+        /// What [`GcalClient`] says of the profile, of the read
+        /// deadline, of redirects and of resends holds here: a host stamps
+        /// the profile ([`HttpYield::set_profile`]), bounds each read,
+        /// hands a 3xx response back unchanged, never following it, and
+        /// may resend a GET once on a new connection, never a write, which
+        /// fails with its network error, written once.
         ///
         /// [`run`]: Self::run
         /// [`HttpYield::set_profile`]: io_http::coroutine::HttpYield::set_profile
@@ -659,7 +689,8 @@ gcal_client_methods! {
 /// Optional settings for [`GcalClientStd`].
 ///
 /// The default uses the TLS backend default, resolves the proxy from the
-/// environment and waits [`GCAL_READ_TIMEOUT`] for a read.
+/// environment and waits io-http's [`HTTP_READ_TIMEOUT`], 60 s, for a
+/// read.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 #[derive(Clone, Debug)]
@@ -682,7 +713,7 @@ impl Default for GcalClientStdOptions {
         Self {
             tls: Tls::default(),
             proxy: Proxy::default(),
-            read_timeout: Some(GCAL_READ_TIMEOUT),
+            read_timeout: Some(HTTP_READ_TIMEOUT),
         }
     }
 }
@@ -693,6 +724,14 @@ impl Default for GcalClientStdOptions {
 /// Nothing is sent until the first method runs: the connection opens as
 /// the requests need it. Every calendar is addressed explicitly by id,
 /// `primary` being the alias of the authenticated user's own calendar.
+///
+/// The layer resends a request of a safe method (GET) once on a new
+/// connection when a reused one fails before any byte of the response. A
+/// write lost that way is written once and fails with the network error
+/// that lost it ([`GcalClientError::http_send_error`]): its first attempt
+/// may have landed, so read the resource again before sending it again,
+/// since a landed delete would then fail with a 404 or a 410, and a
+/// landed update guarded by an etag with a 412.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub struct GcalClientStd {
@@ -987,5 +1026,42 @@ mod tests {
         let mut client = GcalClientStd::new(auth, opts);
         assert_eq!(client.http().layer().alpn, ["h2"]);
         assert_eq!(client.http().read_timeout, None);
+    }
+
+    /// Each message of an error's chain says its own level only: none
+    /// repeats the message of a source below it, which a caller prints
+    /// by walking `source()`.
+    #[test]
+    fn no_error_message_repeats_its_source() {
+        use alloc::string::ToString;
+        use core::error::Error;
+
+        let json = || serde_json::from_str::<u8>("x").unwrap_err();
+        let lost = || HttpSendError::Connect(NetError::Eof);
+        let url = || url::Url::parse("no scheme").unwrap_err();
+
+        let errors: Vec<Box<dyn Error>> = vec![
+            Box::new(GcalSendError::Send(lost())),
+            Box::new(GcalSendError::SerializeRequest(json())),
+            Box::new(GcalSendError::ParseResponse(json())),
+            Box::new(GcalSendError::ParseUrl(url())),
+            Box::new(GcalClientError::from(GcalSendError::Send(lost()))),
+            Box::new(GcalClientError::Transport(Box::new(HttpClientError::Send(
+                lost(),
+            )))),
+        ];
+
+        for err in errors {
+            let top = err.to_string();
+            let mut cur = err.source();
+
+            while let Some(source) = cur {
+                assert!(
+                    !top.contains(&source.to_string()),
+                    "{top:?} repeats {source}"
+                );
+                cur = source.source();
+            }
+        }
     }
 }
