@@ -2,18 +2,16 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/insert>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        query::{append_query_pairs, is_false},
-        rest::events::{GcalEvent, GcalEventDateTime, GcalSendUpdates},
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    query::{append_query_pairs, is_false},
+    rest::events::{GcalEvent, GcalEventDateTime, GcalSendUpdates},
+    send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
 
 /// Query parameters for creating an event (`events.insert`).
@@ -38,65 +36,53 @@ pub struct GcalEventInsertParams {
 }
 
 /// I/O-free coroutine creating an event (`events.insert`).
-pub struct GcalEventInsert {
-    send: GcalSend<GcalEvent>,
-}
+///
+/// Sends the `events.insert` request from the given event, whose start
+/// and end are the only required fields.
+///
+/// A timed recurring event additionally needs a time zone on both of
+/// them, since that is what its recurrence is expanded in. An event
+/// missing either is refused before anything is asked.
+pub async fn gcal_event_insert<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+    event: &GcalEvent,
+    params: &GcalEventInsertParams,
+) -> Result<GcalEvent, GcalSendError> {
+    debug!("prepare calendar event for creation");
+    trace!("calendar_id: {calendar_id:?}");
+    trace!("params: {params:?}");
 
-impl GcalEventInsert {
-    /// Builds the `events.insert` request from the given event, whose
-    /// start and end are the only required fields.
-    ///
-    /// A timed recurring event additionally needs a time zone on both
-    /// of them, since that is what its recurrence is expanded in.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        calendar_id: &str,
-        event: &GcalEvent,
-        params: &GcalEventInsertParams,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar event for creation");
-        trace!("calendar_id: {calendar_id:?}");
-        trace!("event: {event:?}");
-        trace!("params: {params:?}");
-
-        if event.start.is_none() || event.end.is_none() {
-            let err = GcalSendError::InvalidRequest("Event start and end are required".into());
-            return Err(err);
-        }
-
-        let start_unanchored = event
-            .start
-            .as_ref()
-            .is_some_and(GcalEventDateTime::is_timed_without_time_zone);
-        let end_unanchored = event
-            .end
-            .as_ref()
-            .is_some_and(GcalEventDateTime::is_timed_without_time_zone);
-
-        if !event.recurrence.is_empty() && (start_unanchored || end_unanchored) {
-            let err = GcalSendError::InvalidRequest(
-                "Recurring event start and end need a time zone".into(),
-            );
-            return Err(err);
-        }
-
-        let mut url = gcal_api_url(&["calendars", calendar_id, "events"])?;
-        append_query_pairs(&mut url, params);
-
-        let send = GcalSend::post_json(auth, url, event)?;
-
-        Ok(Self { send })
+    if event.start.is_none() || event.end.is_none() {
+        let err = GcalSendError::InvalidRequest("Event start and end are required".into());
+        return Err(err);
     }
-}
 
-impl GcalCoroutine for GcalEventInsert {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalEvent>, GcalSendError>;
+    let start_unanchored = event
+        .start
+        .as_ref()
+        .is_some_and(GcalEventDateTime::is_timed_without_time_zone);
+    let end_unanchored = event
+        .end
+        .as_ref()
+        .is_some_and(GcalEventDateTime::is_timed_without_time_zone);
 
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("event created");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
+    if !event.recurrence.is_empty() && (start_unanchored || end_unanchored) {
+        let err =
+            GcalSendError::InvalidRequest("Recurring event start and end need a time zone".into());
+        return Err(err);
     }
+
+    let mut url = gcal_api_url(&["calendars", calendar_id, "events"])?;
+    append_query_pairs(&mut url, params);
+
+    let request = gcal_request_json(http_auth, "POST", url, event, None)?;
+
+    let out = gcal_send(io, request).await?;
+
+    debug!("event created");
+    trace!("out: {out:?}");
+
+    Ok(out)
 }

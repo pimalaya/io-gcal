@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use io_gcal::v3::rest::channels::{GcalChannel, GcalChannelType, stop::GcalChannelStop};
+use io_gcal::v3::rest::channels::{GcalChannel, GcalChannelType, stop::gcal_channel_stop};
 
 #[test]
 fn stops_a_channel() {
@@ -13,8 +13,10 @@ fn stops_a_channel() {
         resource_id: Some(String::from("res-1")),
         ..Default::default()
     };
-    let mut coroutine = GcalChannelStop::new(&auth(), &channel).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+    let (request, ret) = exchange(
+        gcal_channel_stop(IO, &auth(), &channel),
+        &empty_response("204 No Content"),
+    );
 
     ret.unwrap();
 

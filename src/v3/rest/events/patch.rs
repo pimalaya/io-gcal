@@ -2,18 +2,16 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/patch>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        query::{append_query_pairs, is_false},
-        rest::events::{GcalEvent, GcalSendUpdates},
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    query::{append_query_pairs, is_false},
+    rest::events::{GcalEvent, GcalSendUpdates},
+    send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
 
 /// Query parameters for patching an event (`events.patch`).
@@ -38,48 +36,36 @@ pub struct GcalEventPatchParams {
 }
 
 /// I/O-free coroutine patching an event (`events.patch`).
-pub struct GcalEventPatch {
-    send: GcalSend<GcalEvent>,
-}
+///
+/// Sends the `events.patch` request, merging only the fields the given
+/// event sets into the event of the given id.
+///
+/// `if_match` gates the write on the etag a read returned, so a
+/// concurrent change comes back as HTTP 412 rather than being merged
+/// into; `None` patches unconditionally.
+pub async fn gcal_event_patch<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+    event_id: &str,
+    event: &GcalEvent,
+    params: &GcalEventPatchParams,
+    if_match: Option<&str>,
+) -> Result<GcalEvent, GcalSendError> {
+    debug!("prepare calendar event for patch");
+    trace!("calendar_id: {calendar_id:?}");
+    trace!("event_id: {event_id:?}");
+    trace!("params: {params:?}");
 
-impl GcalEventPatch {
-    /// Builds the `events.patch` request, merging only the fields the
-    /// given event sets into the event of the given id.
-    ///
-    /// `if_match` gates the write on the etag a read returned, so a
-    /// concurrent change comes back as HTTP 412 rather than being
-    /// merged into; `None` patches unconditionally.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        calendar_id: &str,
-        event_id: &str,
-        event: &GcalEvent,
-        params: &GcalEventPatchParams,
-        if_match: Option<&str>,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar event for patch");
-        trace!("calendar_id: {calendar_id:?}");
-        trace!("event_id: {event_id:?}");
-        trace!("event: {event:?}");
-        trace!("params: {params:?}");
+    let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id])?;
+    append_query_pairs(&mut url, params);
 
-        let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id])?;
-        append_query_pairs(&mut url, params);
+    let request = gcal_request_json(http_auth, "PATCH", url, event, if_match)?;
 
-        let send = GcalSend::patch_json_if_match(auth, url, event, if_match)?;
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("event patched");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalEventPatch {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalEvent>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("event patched");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

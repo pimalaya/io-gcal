@@ -18,17 +18,17 @@ use io_gcal::v3::{
             GcalEventTransparency, GcalEventType, GcalEventVisibility,
             GcalEventWorkingLocationOffice, GcalEventWorkingLocationProperties,
             GcalEventWorkingLocationType, GcalEvents, GcalSendUpdates,
-            delete::GcalEventDelete,
-            get::GcalEventGet,
-            import::{GcalEventImport, GcalEventImportParams},
-            insert::{GcalEventInsert, GcalEventInsertParams},
-            instances::{GcalEventInstances, GcalEventInstancesParams},
-            list::{GcalEventsList, GcalEventsListParams, GcalEventsOrderBy},
-            r#move::GcalEventMove,
-            patch::GcalEventPatch,
-            quick_add::GcalEventQuickAdd,
-            update::{GcalEventUpdate, GcalEventUpdateParams},
-            watch::GcalEventsWatch,
+            delete::gcal_event_delete,
+            get::gcal_event_get,
+            import::{GcalEventImportParams, gcal_event_import},
+            insert::{GcalEventInsertParams, gcal_event_insert},
+            instances::{GcalEventInstanceListParams, gcal_event_instance_list},
+            list::{GcalEventListParams, GcalEventOrderBy, gcal_event_list},
+            r#move::gcal_event_move,
+            patch::gcal_event_patch,
+            quick_add::gcal_event_quick_add,
+            update::{GcalEventUpdateParams, gcal_event_update},
+            watch::gcal_event_watch,
         },
     },
     send::GcalSendError,
@@ -60,7 +60,7 @@ fn lists_the_events_of_a_calendar() {
     );
     let private = [String::from("kind=io-gcal")];
     let shared = [String::from("team=core")];
-    let params = GcalEventsListParams {
+    let params = GcalEventListParams {
         q: Some("standup"),
         event_types: &[GcalEventType::Default, GcalEventType::OutOfOffice],
         ical_uid: Some("ev1@google.com"),
@@ -70,7 +70,7 @@ fn lists_the_events_of_a_calendar() {
         time_zone: Some("Europe/Paris"),
         max_attendees: Some(5),
         max_results: Some(50),
-        order_by: Some(GcalEventsOrderBy::StartTime),
+        order_by: Some(GcalEventOrderBy::StartTime),
         page_token: Some("p1"),
         private_extended_property: &private,
         shared_extended_property: &shared,
@@ -79,14 +79,16 @@ fn lists_the_events_of_a_calendar() {
         show_hidden_invitations: true,
         sync_token: None,
     };
-    let mut coroutine = GcalEventsList::new(&auth(), "primary", &params).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", &body));
+    let (request, ret) = exchange(
+        gcal_event_list(IO, &auth(), "primary", &params),
+        &json_response("200 OK", &body),
+    );
     let out = ret.unwrap();
 
-    assert_eq!(out.response.items.len(), 1);
-    assert_eq!(out.response.items[0].summary.as_deref(), Some("Standup"));
-    assert_eq!(out.response.next_page_token.as_deref(), Some("p2"));
-    assert_eq!(out.response.default_reminders.len(), 1);
+    assert_eq!(out.items.len(), 1);
+    assert_eq!(out.items[0].summary.as_deref(), Some("Standup"));
+    assert_eq!(out.next_page_token.as_deref(), Some("p2"));
+    assert_eq!(out.default_reminders.len(), 1);
 
     assert!(
         request_line(&request).starts_with("GET /calendar/v3/calendars/primary/events?"),
@@ -112,11 +114,13 @@ fn lists_the_events_of_a_calendar() {
 
 #[test]
 fn lists_the_events_without_any_parameter() {
-    let mut coroutine = GcalEventsList::new(&auth(), "primary", &Default::default()).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", "{}"));
+    let (request, ret) = exchange(
+        gcal_event_list(IO, &auth(), "primary", &Default::default()),
+        &json_response("200 OK", "{}"),
+    );
     let out = ret.unwrap();
 
-    assert!(out.response.items.is_empty());
+    assert!(out.items.is_empty());
 
     assert_eq!(
         request_line(&request),
@@ -127,20 +131,22 @@ fn lists_the_events_without_any_parameter() {
 #[test]
 fn lists_the_events_incrementally() {
     let body = r#"{"items":[{"id":"ev1","status":"cancelled","recurringEventId":"series-1","originalStartTime":{"dateTime":"2026-08-10T09:00:00+02:00"}}],"nextSyncToken":"s2"}"#;
-    let params = GcalEventsListParams {
+    let params = GcalEventListParams {
         sync_token: Some("s1"),
         single_events: true,
         ..Default::default()
     };
-    let mut coroutine = GcalEventsList::new(&auth(), "primary", &params).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", body));
+    let (request, ret) = exchange(
+        gcal_event_list(IO, &auth(), "primary", &params),
+        &json_response("200 OK", body),
+    );
     let out = ret.unwrap();
 
-    let cancelled = &out.response.items[0];
+    let cancelled = &out.items[0];
     assert_eq!(cancelled.status, Some(GcalEventStatus::Cancelled));
     assert_eq!(cancelled.recurring_event_id.as_deref(), Some("series-1"));
     assert!(cancelled.original_start_time.is_some());
-    assert_eq!(out.response.next_sync_token.as_deref(), Some("s2"));
+    assert_eq!(out.next_sync_token.as_deref(), Some("s2"));
 
     assert_query(&request, "syncToken=s1");
     // NOTE: the API rejects an explicit `showDeleted=false` next to a
@@ -151,12 +157,14 @@ fn lists_the_events_incrementally() {
 #[test]
 fn reports_an_expired_sync_token() {
     let body = r#"{"error":{"code":410,"message":"Sync token is no longer valid, a full sync is required."}}"#;
-    let params = GcalEventsListParams {
+    let params = GcalEventListParams {
         sync_token: Some("stale"),
         ..Default::default()
     };
-    let mut coroutine = GcalEventsList::new(&auth(), "primary", &params).unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &json_response("410 Gone", body));
+    let (_, ret) = exchange(
+        gcal_event_list(IO, &auth(), "primary", &params),
+        &json_response("410 Gone", body),
+    );
     let Err(err) = ret else {
         panic!("expected an API error");
     };
@@ -167,12 +175,14 @@ fn reports_an_expired_sync_token() {
 
 #[test]
 fn never_sends_the_deprecated_parameters() {
-    let params = GcalEventsListParams {
+    let params = GcalEventListParams {
         max_attendees: Some(1),
         ..Default::default()
     };
-    let mut coroutine = GcalEventsList::new(&auth(), "primary", &params).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", "{}"));
+    let (request, ret) = exchange(
+        gcal_event_list(IO, &auth(), "primary", &params),
+        &json_response("200 OK", "{}"),
+    );
 
     ret.unwrap();
 
@@ -184,30 +194,29 @@ fn never_sends_the_deprecated_parameters() {
 
 #[test]
 fn gets_an_event() {
-    let mut coroutine = GcalEventGet::new(&auth(), "primary", "ev1", None, None).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_get(IO, &auth(), "primary", "ev1", None, None),
+        &json_response("200 OK", EVENT),
+    );
     let out = ret.unwrap();
 
-    assert_eq!(out.response.id.as_deref(), Some("ev1"));
-    assert_eq!(out.response.ical_uid.as_deref(), Some("ev1@google.com"));
-    assert_eq!(out.response.status, Some(GcalEventStatus::Confirmed));
+    assert_eq!(out.id.as_deref(), Some("ev1"));
+    assert_eq!(out.ical_uid.as_deref(), Some("ev1@google.com"));
+    assert_eq!(out.status, Some(GcalEventStatus::Confirmed));
     assert_eq!(
-        out.response
-            .start
+        out.start
             .as_ref()
             .and_then(|start| start.time_zone.as_deref()),
         Some("Europe/Paris")
     );
     assert_eq!(
-        out.response
-            .organizer
+        out.organizer
             .as_ref()
             .and_then(|organizer| organizer.is_self),
         Some(true)
     );
     assert_eq!(
-        out.response
-            .reminders
+        out.reminders
             .as_ref()
             .and_then(|reminders| reminders.use_default),
         Some(true)
@@ -221,15 +230,17 @@ fn gets_an_event() {
 
 #[test]
 fn gets_an_event_with_scalar_parameters() {
-    let mut coroutine = GcalEventGet::new(
-        &auth(),
-        "team@group.calendar.google.com",
-        "ev1",
-        Some(5),
-        Some("Europe/Paris"),
-    )
-    .unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_get(
+            IO,
+            &auth(),
+            "team@group.calendar.google.com",
+            "ev1",
+            Some(5),
+            Some("Europe/Paris"),
+        ),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -253,8 +264,10 @@ fn inserts_an_event() {
         max_attendees: Some(10),
         supports_attachments: true,
     };
-    let mut coroutine = GcalEventInsert::new(&auth(), "primary", &event(), &params).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_insert(IO, &auth(), "primary", &event(), &params),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -275,9 +288,10 @@ fn inserts_an_event() {
 
 #[test]
 fn inserts_an_event_without_any_parameter() {
-    let mut coroutine =
-        GcalEventInsert::new(&auth(), "primary", &event(), &Default::default()).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_insert(IO, &auth(), "primary", &event(), &Default::default()),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -302,7 +316,13 @@ fn refuses_an_event_without_a_start_or_an_end() {
     ];
 
     for event in cases {
-        let Err(err) = GcalEventInsert::new(&auth(), "primary", &event, &Default::default()) else {
+        let Some(Err(err)) = refused(gcal_event_insert(
+            IO,
+            &auth(),
+            "primary",
+            &event,
+            &Default::default(),
+        )) else {
             panic!("expected an invalid request error");
         };
 
@@ -323,7 +343,13 @@ fn refuses_a_timed_series_without_a_time_zone() {
         ..event()
     };
 
-    let Err(err) = GcalEventInsert::new(&auth(), "primary", &series, &Default::default()) else {
+    let Some(Err(err)) = refused(gcal_event_insert(
+        IO,
+        &auth(),
+        "primary",
+        &series,
+        &Default::default(),
+    )) else {
         panic!("expected an invalid request error");
     };
     assert!(
@@ -335,7 +361,13 @@ fn refuses_a_timed_series_without_a_time_zone() {
         ical_uid: Some(String::from("imported@example.org")),
         ..series
     };
-    let Err(err) = GcalEventImport::new(&auth(), "primary", &imported, &Default::default()) else {
+    let Some(Err(err)) = refused(gcal_event_import(
+        IO,
+        &auth(),
+        "primary",
+        &imported,
+        &Default::default(),
+    )) else {
         panic!("expected an invalid request error");
     };
     assert!(
@@ -358,9 +390,10 @@ fn accepts_a_series_anchored_in_a_time_zone() {
         ..event()
     };
 
-    let mut coroutine =
-        GcalEventInsert::new(&auth(), "primary", &series, &Default::default()).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_insert(IO, &auth(), "primary", &series, &Default::default()),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -385,9 +418,10 @@ fn accepts_an_all_day_series_without_a_time_zone() {
         ..event()
     };
 
-    let mut coroutine =
-        GcalEventInsert::new(&auth(), "primary", &series, &Default::default()).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_insert(IO, &auth(), "primary", &series, &Default::default()),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -424,9 +458,10 @@ fn updates_an_event() {
         send_updates: Some(GcalSendUpdates::ExternalOnly),
         ..Default::default()
     };
-    let mut coroutine =
-        GcalEventUpdate::new(&auth(), "primary", "ev1", &event(), &params, None).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_update(IO, &auth(), "primary", "ev1", &event(), &params, None),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -443,9 +478,18 @@ fn patches_an_event() {
         location: Some(String::from("Somewhere")),
         ..Default::default()
     };
-    let mut coroutine =
-        GcalEventPatch::new(&auth(), "primary", "ev1", &patch, &Default::default(), None).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_patch(
+            IO,
+            &auth(),
+            "primary",
+            "ev1",
+            &patch,
+            &Default::default(),
+            None,
+        ),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -462,8 +506,10 @@ fn patches_an_event() {
 
 #[test]
 fn deletes_an_event() {
-    let mut coroutine = GcalEventDelete::new(&auth(), "primary", "ev1", None, None).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+    let (request, ret) = exchange(
+        gcal_event_delete(IO, &auth(), "primary", "ev1", None, None),
+        &empty_response("204 No Content"),
+    );
 
     ret.unwrap();
 
@@ -477,37 +523,42 @@ fn deletes_an_event() {
 fn guards_a_write_on_an_entity_tag() {
     for (method, request) in [
         ("PUT", {
-            let mut coroutine = GcalEventUpdate::new(
-                &auth(),
-                "primary",
-                "ev1",
-                &event(),
-                &Default::default(),
-                Some("\"tag-1\""),
-            )
-            .unwrap();
-            let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+            let (request, ret) = exchange(
+                gcal_event_update(
+                    IO,
+                    &auth(),
+                    "primary",
+                    "ev1",
+                    &event(),
+                    &Default::default(),
+                    Some("\"tag-1\""),
+                ),
+                &json_response("200 OK", EVENT),
+            );
             ret.unwrap();
             request
         }),
         ("PATCH", {
-            let mut coroutine = GcalEventPatch::new(
-                &auth(),
-                "primary",
-                "ev1",
-                &event(),
-                &Default::default(),
-                Some("\"tag-1\""),
-            )
-            .unwrap();
-            let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+            let (request, ret) = exchange(
+                gcal_event_patch(
+                    IO,
+                    &auth(),
+                    "primary",
+                    "ev1",
+                    &event(),
+                    &Default::default(),
+                    Some("\"tag-1\""),
+                ),
+                &json_response("200 OK", EVENT),
+            );
             ret.unwrap();
             request
         }),
         ("DELETE", {
-            let mut coroutine =
-                GcalEventDelete::new(&auth(), "primary", "ev1", None, Some("\"tag-1\"")).unwrap();
-            let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+            let (request, ret) = exchange(
+                gcal_event_delete(IO, &auth(), "primary", "ev1", None, Some("\"tag-1\"")),
+                &empty_response("204 No Content"),
+            );
             ret.unwrap();
             request
         }),
@@ -522,16 +573,18 @@ fn guards_a_write_on_an_entity_tag() {
 
 #[test]
 fn leaves_an_unguarded_write_unconditional() {
-    let mut coroutine = GcalEventUpdate::new(
-        &auth(),
-        "primary",
-        "ev1",
-        &event(),
-        &Default::default(),
-        None,
-    )
-    .unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_update(
+            IO,
+            &auth(),
+            "primary",
+            "ev1",
+            &event(),
+            &Default::default(),
+            None,
+        ),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -547,13 +600,17 @@ fn refuses_an_entity_tag_holding_a_control_character() {
         "ta\0g",
         "ta\u{7f}g",
     ] {
+        let (auth, event) = (auth(), event());
         let params = Default::default();
-        let update = GcalEventUpdate::new(&auth(), "primary", "ev1", &event(), &params, Some(tag));
+        let update = gcal_event_update(IO, &auth, "primary", "ev1", &event, &params, Some(tag));
+        let update = refused(update).and_then(Result::err);
         let params = Default::default();
-        let patch = GcalEventPatch::new(&auth(), "primary", "ev1", &event(), &params, Some(tag));
-        let delete = GcalEventDelete::new(&auth(), "primary", "ev1", None, Some(tag));
+        let patch = gcal_event_patch(IO, &auth, "primary", "ev1", &event, &params, Some(tag));
+        let patch = refused(patch).and_then(Result::err);
+        let delete = gcal_event_delete(IO, &auth, "primary", "ev1", None, Some(tag));
+        let delete = refused(delete).and_then(Result::err);
 
-        for err in [update.err(), patch.err(), delete.err()] {
+        for err in [update, patch, delete] {
             assert!(
                 matches!(err, Some(GcalSendError::InvalidRequest(ref message)) if message.contains("tag")),
                 "{tag:?}: {err:?}"
@@ -565,17 +622,16 @@ fn refuses_an_entity_tag_holding_a_control_character() {
 #[test]
 fn reports_a_stale_entity_tag() {
     let body = r#"{"error":{"code":412,"message":"Precondition Failed"}}"#;
-    let mut coroutine = GcalEventUpdate::new(
-        &auth(),
-        "primary",
-        "ev1",
-        &event(),
-        &Default::default(),
-        Some("\"stale\""),
-    )
-    .unwrap();
-    let (_, ret) = expect_exchange(
-        &mut coroutine,
+    let (_, ret) = exchange(
+        gcal_event_update(
+            IO,
+            &auth(),
+            "primary",
+            "ev1",
+            &event(),
+            &Default::default(),
+            Some("\"stale\""),
+        ),
         &json_response("412 Precondition Failed", body),
     );
     let Err(err) = ret else {
@@ -589,9 +645,17 @@ fn reports_a_stale_entity_tag() {
 
 #[test]
 fn deletes_an_event_notifying_nobody() {
-    let mut coroutine =
-        GcalEventDelete::new(&auth(), "primary", "ev1", Some(GcalSendUpdates::None), None).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+    let (request, ret) = exchange(
+        gcal_event_delete(
+            IO,
+            &auth(),
+            "primary",
+            "ev1",
+            Some(GcalSendUpdates::None),
+            None,
+        ),
+        &empty_response("204 No Content"),
+    );
 
     ret.unwrap();
 
@@ -609,8 +673,10 @@ fn imports_an_event() {
         event_label_version: Some(1),
         supports_attachments: true,
     };
-    let mut coroutine = GcalEventImport::new(&auth(), "primary", &event, &params).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_import(IO, &auth(), "primary", &event, &params),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -628,7 +694,13 @@ fn imports_an_event() {
 
 #[test]
 fn refuses_an_import_without_an_ical_uid() {
-    let Err(err) = GcalEventImport::new(&auth(), "primary", &event(), &Default::default()) else {
+    let Some(Err(err)) = refused(gcal_event_import(
+        IO,
+        &auth(),
+        "primary",
+        &event(),
+        &Default::default(),
+    )) else {
         panic!("expected an invalid request error");
     };
 
@@ -644,7 +716,13 @@ fn refuses_an_import_without_a_start_or_an_end() {
         ical_uid: Some(String::from("imported@example.org")),
         ..Default::default()
     };
-    let Err(err) = GcalEventImport::new(&auth(), "primary", &event, &Default::default()) else {
+    let Some(Err(err)) = refused(gcal_event_import(
+        IO,
+        &auth(),
+        "primary",
+        &event,
+        &Default::default(),
+    )) else {
         panic!("expected an invalid request error");
     };
 
@@ -657,7 +735,7 @@ fn refuses_an_import_without_a_start_or_an_end() {
 #[test]
 fn lists_the_instances_of_a_series() {
     let body = format!(r#"{{"items":[{EVENT}],"nextPageToken":"p2"}}"#);
-    let params = GcalEventInstancesParams {
+    let params = GcalEventInstanceListParams {
         time_min: Some("2026-08-01T00:00:00Z"),
         time_max: Some("2026-09-01T00:00:00Z"),
         original_start: Some("2026-08-10T09:00:00+02:00"),
@@ -667,11 +745,13 @@ fn lists_the_instances_of_a_series() {
         page_token: Some("p1"),
         show_deleted: true,
     };
-    let mut coroutine = GcalEventInstances::new(&auth(), "primary", "series-1", &params).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", &body));
+    let (request, ret) = exchange(
+        gcal_event_instance_list(IO, &auth(), "primary", "series-1", &params),
+        &json_response("200 OK", &body),
+    );
     let out = ret.unwrap();
 
-    assert_eq!(out.response.items.len(), 1);
+    assert_eq!(out.items.len(), 1);
 
     assert!(
         request_line(&request)
@@ -702,11 +782,12 @@ fn writes_a_series_with_its_instances() {
         END:VEVENT\r\nEND:VCALENDAR\r\n";
     let series = GcalEventSeries::from_ical(document.as_bytes()).unwrap();
 
-    let mut coroutine =
-        GcalEventImport::new(&auth(), "primary", &series.master, &Default::default()).unwrap();
     let imported = json_response("200 OK", r#"{"id":"m1","iCalUID":"series@x.org"}"#);
-    let (request, ret) = expect_exchange(&mut coroutine, &imported);
-    let master = ret.unwrap().response;
+    let (request, ret) = exchange(
+        gcal_event_import(IO, &auth(), "primary", &series.master, &Default::default()),
+        &imported,
+    );
+    let master = ret.unwrap();
     assert!(
         request_body(&request).contains(r#""EXDATE;TZID=Europe/Paris:20261125T140000""#),
         "got: {request}"
@@ -727,32 +808,40 @@ fn writes_a_series_with_its_instances() {
     let mut requests = Vec::new();
     for instance in &series.instances {
         let (time_min, time_max) = instance.instance_window().unwrap();
-        let params = GcalEventInstancesParams {
+        let params = GcalEventInstanceListParams {
             time_min: Some(&time_min),
             time_max: Some(&time_max),
             ..Default::default()
         };
-        let mut coroutine =
-            GcalEventInstances::new(&auth(), "primary", master.id.as_deref().unwrap(), &params)
-                .unwrap();
-        let (_, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", &listing));
-        let listed = ret.unwrap().response.items;
+        let (_, ret) = exchange(
+            gcal_event_instance_list(
+                IO,
+                &auth(),
+                "primary",
+                master.id.as_deref().unwrap(),
+                &params,
+            ),
+            &json_response("200 OK", &listing),
+        );
+        let listed = ret.unwrap().items;
 
         let current = listed
             .iter()
             .find(|listed| instance.replaces(listed))
             .unwrap_or_else(|| panic!("no instance for {instance:?}"));
         let merged = instance.clone().merge(current);
-        let mut coroutine = GcalEventUpdate::new(
-            &auth(),
-            "primary",
-            current.id.as_deref().unwrap(),
-            &merged,
-            &Default::default(),
-            current.etag.as_deref(),
-        )
-        .unwrap();
-        let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+        let (request, ret) = exchange(
+            gcal_event_update(
+                IO,
+                &auth(),
+                "primary",
+                current.id.as_deref().unwrap(),
+                &merged,
+                &Default::default(),
+                current.etag.as_deref(),
+            ),
+            &json_response("200 OK", EVENT),
+        );
         ret.unwrap();
         requests.push(request);
     }
@@ -779,15 +868,17 @@ fn writes_a_series_with_its_instances() {
 
 #[test]
 fn moves_an_event() {
-    let mut coroutine = GcalEventMove::new(
-        &auth(),
-        "primary",
-        "ev1",
-        "other@example.org",
-        Some(GcalSendUpdates::All),
-    )
-    .unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_move(
+            IO,
+            &auth(),
+            "primary",
+            "ev1",
+            "other@example.org",
+            Some(GcalSendUpdates::All),
+        ),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -802,9 +893,10 @@ fn moves_an_event() {
 
 #[test]
 fn quick_adds_an_event() {
-    let mut coroutine =
-        GcalEventQuickAdd::new(&auth(), "primary", "Lunch tomorrow 12pm", None).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", EVENT));
+    let (request, ret) = exchange(
+        gcal_event_quick_add(IO, &auth(), "primary", "Lunch tomorrow 12pm", None),
+        &json_response("200 OK", EVENT),
+    );
 
     ret.unwrap();
 
@@ -817,7 +909,7 @@ fn quick_adds_an_event() {
 
 #[test]
 fn refuses_a_blank_quick_add_text() {
-    let Err(err) = GcalEventQuickAdd::new(&auth(), "primary", "   ", None) else {
+    let Some(Err(err)) = refused(gcal_event_quick_add(IO, &auth(), "primary", "   ", None)) else {
         panic!("expected an invalid request error");
     };
 
@@ -835,16 +927,18 @@ fn watches_the_events_of_a_calendar() {
         address: Some(String::from("https://hook.example.org/gcal")),
         ..Default::default()
     };
-    let params = GcalEventsListParams {
+    let params = GcalEventListParams {
         single_events: true,
         ..Default::default()
     };
     let response = json_response("200 OK", r#"{"id":"chan-1","resourceId":"res-1"}"#);
-    let mut coroutine = GcalEventsWatch::new(&auth(), "primary", &channel, &params).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &response);
+    let (request, ret) = exchange(
+        gcal_event_watch(IO, &auth(), "primary", &channel, &params),
+        &response,
+    );
     let out = ret.unwrap();
 
-    assert_eq!(out.response.resource_id.as_deref(), Some("res-1"));
+    assert_eq!(out.resource_id.as_deref(), Some("res-1"));
 
     assert!(
         request_line(&request).starts_with("POST /calendar/v3/calendars/primary/events/watch?"),
@@ -1062,9 +1156,10 @@ fn spells_out_the_send_updates_values() {
         ("externalOnly", GcalSendUpdates::ExternalOnly),
         ("none", GcalSendUpdates::None),
     ] {
-        let mut coroutine =
-            GcalEventDelete::new(&auth(), "primary", "ev1", Some(value), None).unwrap();
-        let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+        let (request, ret) = exchange(
+            gcal_event_delete(IO, &auth(), "primary", "ev1", Some(value), None),
+            &empty_response("204 No Content"),
+        );
 
         ret.unwrap();
 
@@ -1144,24 +1239,28 @@ fn keeps_an_entry_point_type_it_does_not_know() {
 fn lists_a_page_holding_values_it_does_not_know() {
     let event = r#"{"id":"ev2","status":"somethingNew","eventType":"somethingNew","visibility":"somethingNew","transparency":"somethingNew","start":{"date":"2026-08-10"},"end":{"date":"2026-08-11"},"attendees":[{"email":"jane@example.org","responseStatus":"somethingNew"}],"reminders":{"useDefault":false,"overrides":[{"method":"somethingNew","minutes":5}]},"conferenceData":{"entryPoints":[{"entryPointType":"somethingNew"}],"conferenceSolution":{"key":{"type":"somethingNew"}}}}"#;
     let body = format!(r#"{{"accessRole":"somethingNew","items":[{EVENT},{event}]}}"#);
-    let mut coroutine = GcalEventsList::new(&auth(), "primary", &Default::default()).unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", &body));
+    let (_, ret) = exchange(
+        gcal_event_list(IO, &auth(), "primary", &Default::default()),
+        &json_response("200 OK", &body),
+    );
     let out = ret.unwrap();
 
-    assert_eq!(out.response.items.len(), 2);
-    assert_eq!(out.response.items[0].summary.as_deref(), Some("Standup"));
+    assert_eq!(out.items.len(), 2);
+    assert_eq!(out.items[0].summary.as_deref(), Some("Standup"));
 
     // NOTE: a full update writes back what the listing read.
-    let mut coroutine = GcalEventUpdate::new(
-        &auth(),
-        "primary",
-        "ev2",
-        &out.response.items[1],
-        &Default::default(),
-        None,
-    )
-    .unwrap();
-    let (request, _) = expect_exchange(&mut coroutine, &json_response("200 OK", event));
+    let (request, _) = exchange(
+        gcal_event_update(
+            IO,
+            &auth(),
+            "primary",
+            "ev2",
+            &out.items[1],
+            &Default::default(),
+            None,
+        ),
+        &json_response("200 OK", event),
+    );
     let written: serde_json::Value = serde_json::from_str(request_body(&request)).unwrap();
     let read: serde_json::Value = serde_json::from_str(event).unwrap();
 

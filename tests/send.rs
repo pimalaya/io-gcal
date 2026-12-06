@@ -1,27 +1,24 @@
 //! Offline coverage of the transport every coroutine delegates to:
 //! the authorized request builder, the JSON parsing, the error
-//! envelope, the redirect refusal, the refusal of a request that would
-//! split and the keep-alive flag.
+//! envelope, the redirect refusal and the refusal of a request that
+//! would split.
 
 mod common;
 
-use core::{fmt::Debug, time::Duration};
+use core::{future::Future, time::Duration};
 
 use common::*;
-use io_gcal::{
-    coroutine::*,
-    v3::{
-        rest::{
-            calendars::{delete::GcalCalendarDelete, get::GcalCalendarGet},
-            colors::get::GcalColorsGet,
-        },
-        send::{
-            GCAL_API_BASE, GcalApiError, GcalNoResponse, GcalSend, GcalSendError, gcal_api_url,
-            parse_api_error,
-        },
+use io_gcal::v3::{
+    rest::{
+        calendars::{delete::gcal_calendar_delete, get::gcal_calendar_get},
+        colors::get::gcal_colors_get,
+    },
+    send::{
+        GCAL_API_BASE, GcalApiError, GcalNoResponse, GcalSendError, gcal_api_url,
+        gcal_request_with, gcal_send, parse_api_error,
     },
 };
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use secrecy::SecretString;
 
 #[test]
 fn targets_the_versioned_api_base() {
@@ -30,8 +27,7 @@ fn targets_the_versioned_api_base() {
 
 #[test]
 fn authorizes_every_request() {
-    let mut coroutine = GcalColorsGet::new(&auth()).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", "{}"));
+    let (request, ret) = exchange(gcal_colors_get(IO, &auth()), &json_response("200 OK", "{}"));
 
     ret.unwrap();
 
@@ -44,34 +40,19 @@ fn authorizes_every_request() {
         "got: {request}"
     );
     assert!(
-        request.contains("Host: www.googleapis.com"),
+        request.contains("host: www.googleapis.com"),
         "got: {request}"
     );
 }
 
 #[test]
 fn parses_an_empty_body_into_no_response() {
-    let mut coroutine = GcalCalendarDelete::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+    let (_, ret) = exchange(
+        gcal_calendar_delete(IO, &auth(), "primary"),
+        &empty_response("204 No Content"),
+    );
 
     ret.unwrap();
-}
-
-#[test]
-fn reports_a_reusable_connection() {
-    let mut coroutine = GcalColorsGet::new(&auth()).unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", "{}"));
-
-    assert!(ret.unwrap().keep_alive);
-}
-
-#[test]
-fn reports_a_closed_connection() {
-    let response = http_response("200 OK", &[("Connection", "close")], "{}");
-    let mut coroutine = GcalColorsGet::new(&auth()).unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &response);
-
-    assert!(!ret.unwrap().keep_alive);
 }
 
 #[test]
@@ -80,8 +61,7 @@ fn surfaces_the_error_envelope() {
         "403 Forbidden",
         r#"{"error":{"code":403,"message":"Insufficient Permission","errors":[]}}"#,
     );
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &response);
+    let (_, ret) = exchange(gcal_calendar_get(IO, &auth(), "primary"), &response);
     let Err(err) = ret else {
         panic!("expected an API error");
     };
@@ -97,8 +77,7 @@ fn prefers_the_envelope_status_over_the_http_one() {
         "400 Bad Request",
         r#"{"error":{"code":410,"message":"Gone"}}"#,
     );
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &response);
+    let (_, ret) = exchange(gcal_calendar_get(IO, &auth(), "primary"), &response);
     let Err(err) = ret else {
         panic!("expected an API error");
     };
@@ -110,8 +89,7 @@ fn prefers_the_envelope_status_over_the_http_one() {
 #[test]
 fn falls_back_to_the_raw_error_body() {
     let response = http_response("502 Bad Gateway", &[], "upstream exploded");
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &response);
+    let (_, ret) = exchange(gcal_calendar_get(IO, &auth(), "primary"), &response);
     let Err(err) = ret else {
         panic!("expected an API error");
     };
@@ -128,56 +106,67 @@ fn refuses_to_follow_a_redirect() {
         &[("Location", "https://elsewhere.example.org/")],
         "",
     );
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &response);
+    let (request, ret) = exchange(gcal_calendar_get(IO, &auth(), "primary"), &response);
     let Err(err) = ret else {
         panic!("expected a redirect refusal");
     };
 
     assert!(
-        matches!(err, GcalSendError::UnexpectedRedirect),
+        matches!(&err, GcalSendError::UnexpectedRedirect(url) if url.as_str() == "https://elsewhere.example.org/"),
         "got: {err}"
     );
     assert_eq!(err.status(), None);
+    assert_eq!(request.matches("GET ").count(), 1, "got: {request}");
 }
 
-/// Resumes a coroutine once and returns the reason it gives for
-/// refusing its own request, before any write.
-fn refusal<C, R>(mut coroutine: C) -> String
+/// Runs a coroutine inside io-http's layer and returns the reason it
+/// gives for refusing its own request, checking no byte of it was
+/// written.
+fn refusal<F, T>(coroutine: F) -> String
 where
-    C: GcalCoroutine<Yield = GcalYield, Return = Result<R, GcalSendError>>,
-    R: Debug,
+    F: Future<Output = Result<T, GcalSendError>>,
 {
-    match coroutine.resume(None) {
-        GcalCoroutineState::Complete(Err(GcalSendError::InvalidRequest(reason))) => reason,
-        state => panic!("expected InvalidRequest, got {state:?}"),
+    let (request, out) = exchange(coroutine, &json_response("200 OK", "{}"));
+
+    assert!(request.is_empty(), "wrote: {request}");
+
+    match out {
+        Err(GcalSendError::InvalidRequest(reason)) => reason,
+        Err(err) => panic!("expected InvalidRequest, got {err:?}"),
+        Ok(_) => panic!("expected InvalidRequest, got a response"),
     }
 }
 
 #[test]
 fn refuses_a_token_a_method_or_a_content_type_holding_a_line_break() {
-    let split = HttpAuthBearer::new("fake-token\r\nX-Injected: 1");
-    let reason = refusal(GcalColorsGet::new(&split).unwrap());
+    let split = SecretString::from("Bearer fake-token\r\nX-Injected: 1");
+    let reason = refusal(gcal_colors_get(IO, &split));
 
     assert!(reason.contains("Authorization"), "got: {reason}");
     assert!(!reason.contains("fake-token"), "got: {reason}");
 
     let url = gcal_api_url(&["colors"]).unwrap();
     let method = "GET / HTTP/1.1\r\nX-Injected: 1\r\n\r\nGET";
-    let send = GcalSend::<GcalNoResponse>::with_method(&auth(), method, url.clone(), None, vec![]);
+    let request = gcal_request_with(&auth(), method, url.clone(), None, vec![], None).unwrap();
 
-    assert!(refusal(send).contains("method"));
+    assert!(refusal(gcal_send::<_, GcalNoResponse>(IO, request)).contains("method"));
 
     let content_type = Some("application/json\r\nX-Injected: 1");
-    let send = GcalSend::<GcalNoResponse>::with_method(&auth(), "POST", url, content_type, vec![]);
+    let Err(GcalSendError::InvalidRequest(reason)) =
+        gcal_request_with(&auth(), "POST", url, content_type, vec![], None)
+    else {
+        panic!("expected InvalidRequest");
+    };
 
-    assert!(refusal(send).contains("Content-Type"));
+    assert!(reason.contains("Content-Type"), "got: {reason}");
 }
 
 #[test]
 fn surfaces_a_broken_http_reply() {
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, b"definitely not HTTP\r\n\r\n");
+    let (_, ret) = exchange(
+        gcal_calendar_get(IO, &auth(), "primary"),
+        b"definitely not HTTP\r\n\r\n",
+    );
     let Err(err) = ret else {
         panic!("expected a transport error");
     };
@@ -190,8 +179,7 @@ fn surfaces_a_broken_http_reply() {
 #[test]
 fn reports_an_unparsable_success_body() {
     let response = json_response("200 OK", "{not json");
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &response);
+    let (_, ret) = exchange(gcal_calendar_get(IO, &auth(), "primary"), &response);
     let Err(err) = ret else {
         panic!("expected a parse error");
     };
@@ -333,22 +321,23 @@ fn reads_no_delay_out_of_a_date_or_a_malformed_value() {
     assert_eq!(err.retry_after(), None);
 }
 
+/// The error reads the same whichever `Connection` the server sent:
+/// connections are the host's, and no error carries a keep-alive flag.
 #[test]
-fn reports_whether_a_refusal_leaves_the_connection_reusable() {
-    let err = api_error("404 Not Found", &[("Connection", "keep-alive")], "");
-    assert!(err.api().unwrap().keep_alive);
-    assert!(err.is_not_found());
+fn reads_a_refusal_the_same_whatever_the_connection() {
+    let kept = api_error("404 Not Found", &[("Connection", "keep-alive")], "");
+    assert!(kept.is_not_found());
 
-    let err = api_error("404 Not Found", &[("Connection", "close")], "");
-    assert!(!err.api().unwrap().keep_alive);
+    let closed = api_error("404 Not Found", &[("Connection", "close")], "");
+    assert!(closed.is_not_found());
+    assert_eq!(kept.api(), closed.api());
 }
 
 /// Runs an exchange answered by a non-2xx response and returns its
 /// error.
 fn api_error(status: &str, headers: &[(&str, &str)], body: &str) -> GcalSendError {
     let response = http_response(status, headers, body);
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (_, ret) = expect_exchange(&mut coroutine, &response);
+    let (_, ret) = exchange(gcal_calendar_get(IO, &auth(), "primary"), &response);
 
     match ret {
         Err(err) => err,

@@ -4,52 +4,54 @@
 
 mod common;
 
-use core::fmt::Debug;
+use core::future::Future;
 
 use common::*;
-use io_gcal::{
-    coroutine::*,
-    v3::{
-        rest::{
-            acl::{
-                GcalAclRule, delete::GcalAclRuleDelete, get::GcalAclRuleGet,
-                insert::GcalAclRuleInsert, list::GcalAclList, patch::GcalAclRulePatch,
-                update::GcalAclRuleUpdate, watch::GcalAclWatch,
-            },
-            calendar_list::{
-                GcalCalendarListEntry, delete::GcalCalendarListEntryDelete,
-                get::GcalCalendarListEntryGet, patch::GcalCalendarListEntryPatch,
-                update::GcalCalendarListEntryUpdate,
-            },
-            calendars::{
-                GcalCalendar, clear::GcalCalendarClear, delete::GcalCalendarDelete,
-                get::GcalCalendarGet, patch::GcalCalendarPatch,
-                transfer_ownership::GcalCalendarTransferOwnership, update::GcalCalendarUpdate,
-            },
-            channels::GcalChannel,
-            events::{
-                GcalEvent, GcalEventDateTime, delete::GcalEventDelete, get::GcalEventGet,
-                import::GcalEventImport, insert::GcalEventInsert, instances::GcalEventInstances,
-                list::GcalEventsList, r#move::GcalEventMove, patch::GcalEventPatch,
-                quick_add::GcalEventQuickAdd, update::GcalEventUpdate, watch::GcalEventsWatch,
-            },
-            settings::get::GcalSettingGet,
+use io_gcal::v3::{
+    rest::{
+        acl::{
+            GcalAclRule, delete::gcal_acl_rule_delete, get::gcal_acl_rule_get,
+            insert::gcal_acl_rule_insert, list::gcal_acl_rule_list, patch::gcal_acl_rule_patch,
+            update::gcal_acl_rule_update, watch::gcal_acl_rule_watch,
         },
-        send::GcalSendError,
+        calendar_list::{
+            GcalCalendarListEntry, delete::gcal_calendar_list_entry_delete,
+            get::gcal_calendar_list_entry_get, patch::gcal_calendar_list_entry_patch,
+            update::gcal_calendar_list_entry_update,
+        },
+        calendars::{
+            GcalCalendar, clear::gcal_calendar_clear, delete::gcal_calendar_delete,
+            get::gcal_calendar_get, patch::gcal_calendar_patch,
+            transfer_ownership::gcal_calendar_transfer_ownership, update::gcal_calendar_update,
+        },
+        channels::GcalChannel,
+        events::{
+            GcalEvent, GcalEventDateTime, delete::gcal_event_delete, get::gcal_event_get,
+            import::gcal_event_import, insert::gcal_event_insert,
+            instances::gcal_event_instance_list, list::gcal_event_list, r#move::gcal_event_move,
+            patch::gcal_event_patch, quick_add::gcal_event_quick_add, update::gcal_event_update,
+            watch::gcal_event_watch,
+        },
+        settings::get::gcal_setting_get,
     },
+    send::GcalSendError,
 };
 
-/// The path of the request a coroutine writes, after its method.
-fn path<C, R>(mut coroutine: C) -> String
+/// The path of the request a coroutine writes, after its method, or the
+/// error it fails with before writing anything.
+fn path<F, T>(coroutine: F) -> Result<String, GcalSendError>
 where
-    C: GcalCoroutine<Yield = GcalYield, Return = R>,
-    R: Debug,
+    F: Future<Output = Result<T, GcalSendError>>,
 {
-    let bytes = expect_wants_write(&mut coroutine, None);
-    let request = String::from_utf8_lossy(&bytes).into_owned();
+    let (request, out) = exchange(coroutine, &json_response("200 OK", "{}"));
+
+    if request.is_empty() {
+        return Err(out.err().expect("a coroutine writing nothing fails"));
+    }
+
     let line = request_line(&request);
 
-    line.split('?').next().unwrap_or_default().to_string()
+    Ok(line.split('?').next().unwrap_or_default().to_string())
 }
 
 /// Every request whose path takes an id, as the template of its path
@@ -76,119 +78,182 @@ fn paths(calendar: &str, id: &str) -> Vec<(&'static str, Result<String, GcalSend
     vec![
         (
             "GET /calendar/v3/calendars/{c}/acl",
-            GcalAclList::new(&auth, calendar, &Default::default()).map(path),
+            path(gcal_acl_rule_list(IO, &auth, calendar, &Default::default())),
         ),
         (
             "POST /calendar/v3/calendars/{c}/acl",
-            GcalAclRuleInsert::new(&auth, calendar, &rule, None).map(path),
+            path(gcal_acl_rule_insert(IO, &auth, calendar, &rule, None)),
         ),
         (
             "POST /calendar/v3/calendars/{c}/acl/watch",
-            GcalAclWatch::new(&auth, calendar, &channel, &Default::default()).map(path),
+            path(gcal_acl_rule_watch(
+                IO,
+                &auth,
+                calendar,
+                &channel,
+                &Default::default(),
+            )),
         ),
         (
             "GET /calendar/v3/calendars/{c}/acl/{i}",
-            GcalAclRuleGet::new(&auth, calendar, id).map(path),
+            path(gcal_acl_rule_get(IO, &auth, calendar, id)),
         ),
         (
             "PUT /calendar/v3/calendars/{c}/acl/{i}",
-            GcalAclRuleUpdate::new(&auth, calendar, id, &rule, None).map(path),
+            path(gcal_acl_rule_update(IO, &auth, calendar, id, &rule, None)),
         ),
         (
             "PATCH /calendar/v3/calendars/{c}/acl/{i}",
-            GcalAclRulePatch::new(&auth, calendar, id, &rule, None).map(path),
+            path(gcal_acl_rule_patch(IO, &auth, calendar, id, &rule, None)),
         ),
         (
             "DELETE /calendar/v3/calendars/{c}/acl/{i}",
-            GcalAclRuleDelete::new(&auth, calendar, id).map(path),
+            path(gcal_acl_rule_delete(IO, &auth, calendar, id)),
         ),
         (
             "GET /calendar/v3/users/me/calendarList/{c}",
-            GcalCalendarListEntryGet::new(&auth, calendar).map(path),
+            path(gcal_calendar_list_entry_get(IO, &auth, calendar)),
         ),
         (
             "PUT /calendar/v3/users/me/calendarList/{c}",
-            GcalCalendarListEntryUpdate::new(&auth, calendar, &entry, None).map(path),
+            path(gcal_calendar_list_entry_update(
+                IO, &auth, calendar, &entry, None,
+            )),
         ),
         (
             "PATCH /calendar/v3/users/me/calendarList/{c}",
-            GcalCalendarListEntryPatch::new(&auth, calendar, &entry, None).map(path),
+            path(gcal_calendar_list_entry_patch(
+                IO, &auth, calendar, &entry, None,
+            )),
         ),
         (
             "DELETE /calendar/v3/users/me/calendarList/{c}",
-            GcalCalendarListEntryDelete::new(&auth, calendar).map(path),
+            path(gcal_calendar_list_entry_delete(IO, &auth, calendar)),
         ),
         (
             "GET /calendar/v3/calendars/{c}",
-            GcalCalendarGet::new(&auth, calendar).map(path),
+            path(gcal_calendar_get(IO, &auth, calendar)),
         ),
         (
             "PUT /calendar/v3/calendars/{c}",
-            GcalCalendarUpdate::new(&auth, calendar, &resource).map(path),
+            path(gcal_calendar_update(IO, &auth, calendar, &resource)),
         ),
         (
             "PATCH /calendar/v3/calendars/{c}",
-            GcalCalendarPatch::new(&auth, calendar, &resource).map(path),
+            path(gcal_calendar_patch(IO, &auth, calendar, &resource)),
         ),
         (
             "DELETE /calendar/v3/calendars/{c}",
-            GcalCalendarDelete::new(&auth, calendar).map(path),
+            path(gcal_calendar_delete(IO, &auth, calendar)),
         ),
         (
             "POST /calendar/v3/calendars/{c}/clear",
-            GcalCalendarClear::new(&auth, calendar).map(path),
+            path(gcal_calendar_clear(IO, &auth, calendar)),
         ),
         (
             "POST /calendar/v3/calendars/{c}/transferOwnership",
-            GcalCalendarTransferOwnership::new(&auth, calendar, "new@example.org", false).map(path),
+            path(gcal_calendar_transfer_ownership(
+                IO,
+                &auth,
+                calendar,
+                "new@example.org",
+                false,
+            )),
         ),
         (
             "GET /calendar/v3/calendars/{c}/events",
-            GcalEventsList::new(&auth, calendar, &Default::default()).map(path),
+            path(gcal_event_list(IO, &auth, calendar, &Default::default())),
         ),
         (
             "POST /calendar/v3/calendars/{c}/events",
-            GcalEventInsert::new(&auth, calendar, &event, &Default::default()).map(path),
+            path(gcal_event_insert(
+                IO,
+                &auth,
+                calendar,
+                &event,
+                &Default::default(),
+            )),
         ),
         (
             "POST /calendar/v3/calendars/{c}/events/import",
-            GcalEventImport::new(&auth, calendar, &event, &Default::default()).map(path),
+            path(gcal_event_import(
+                IO,
+                &auth,
+                calendar,
+                &event,
+                &Default::default(),
+            )),
         ),
         (
             "POST /calendar/v3/calendars/{c}/events/quickAdd",
-            GcalEventQuickAdd::new(&auth, calendar, "Lunch", None).map(path),
+            path(gcal_event_quick_add(IO, &auth, calendar, "Lunch", None)),
         ),
         (
             "POST /calendar/v3/calendars/{c}/events/watch",
-            GcalEventsWatch::new(&auth, calendar, &channel, &Default::default()).map(path),
+            path(gcal_event_watch(
+                IO,
+                &auth,
+                calendar,
+                &channel,
+                &Default::default(),
+            )),
         ),
         (
             "GET /calendar/v3/calendars/{c}/events/{i}",
-            GcalEventGet::new(&auth, calendar, id, None, None).map(path),
+            path(gcal_event_get(IO, &auth, calendar, id, None, None)),
         ),
         (
             "PUT /calendar/v3/calendars/{c}/events/{i}",
-            GcalEventUpdate::new(&auth, calendar, id, &event, &Default::default(), None).map(path),
+            path(gcal_event_update(
+                IO,
+                &auth,
+                calendar,
+                id,
+                &event,
+                &Default::default(),
+                None,
+            )),
         ),
         (
             "PATCH /calendar/v3/calendars/{c}/events/{i}",
-            GcalEventPatch::new(&auth, calendar, id, &event, &Default::default(), None).map(path),
+            path(gcal_event_patch(
+                IO,
+                &auth,
+                calendar,
+                id,
+                &event,
+                &Default::default(),
+                None,
+            )),
         ),
         (
             "DELETE /calendar/v3/calendars/{c}/events/{i}",
-            GcalEventDelete::new(&auth, calendar, id, None, None).map(path),
+            path(gcal_event_delete(IO, &auth, calendar, id, None, None)),
         ),
         (
             "GET /calendar/v3/calendars/{c}/events/{i}/instances",
-            GcalEventInstances::new(&auth, calendar, id, &Default::default()).map(path),
+            path(gcal_event_instance_list(
+                IO,
+                &auth,
+                calendar,
+                id,
+                &Default::default(),
+            )),
         ),
         (
             "POST /calendar/v3/calendars/{c}/events/{i}/move",
-            GcalEventMove::new(&auth, calendar, id, "other@example.org", None).map(path),
+            path(gcal_event_move(
+                IO,
+                &auth,
+                calendar,
+                id,
+                "other@example.org",
+                None,
+            )),
         ),
         (
             "GET /calendar/v3/users/me/settings/{i}",
-            GcalSettingGet::new(&auth, id).map(path),
+            path(gcal_setting_get(IO, &auth, id)),
         ),
     ]
 }

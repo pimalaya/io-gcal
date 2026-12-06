@@ -5,62 +5,48 @@
 
 use alloc::string::ToString;
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        rest::calendar_list::GcalCalendarListEntry,
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    rest::calendar_list::GcalCalendarListEntry,
+    send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
 
 /// I/O-free coroutine replacing one calendar list entry
 /// (`calendarList.update`).
-pub struct GcalCalendarListEntryUpdate {
-    send: GcalSend<GcalCalendarListEntry>,
-}
+///
+/// Sends the `calendarList.update` request, replacing the entry of the
+/// given calendar id as a whole.
+///
+/// `color_rgb_format` must be set for the entry's explicit foreground
+/// and background colours to be taken into account, rather than its
+/// index-based colour id.
+pub async fn gcal_calendar_list_entry_update<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+    entry: &GcalCalendarListEntry,
+    color_rgb_format: Option<bool>,
+) -> Result<GcalCalendarListEntry, GcalSendError> {
+    debug!("prepare calendar list entry for update");
+    trace!("calendar_id: {calendar_id:?}");
 
-impl GcalCalendarListEntryUpdate {
-    /// Builds the `calendarList.update` request, replacing the entry of
-    /// the given calendar id as a whole.
-    ///
-    /// `color_rgb_format` must be set for the entry's explicit
-    /// foreground and background colours to be taken into account,
-    /// rather than its index-based colour id.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        calendar_id: &str,
-        entry: &GcalCalendarListEntry,
-        color_rgb_format: Option<bool>,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar list entry for update");
-        trace!("calendar_id: {calendar_id:?}");
-        trace!("entry: {entry:?}");
+    let mut url = gcal_api_url(&["users", "me", "calendarList", calendar_id])?;
 
-        let mut url = gcal_api_url(&["users", "me", "calendarList", calendar_id])?;
-
-        if let Some(color_rgb_format) = color_rgb_format {
-            url.query_pairs_mut()
-                .append_pair("colorRgbFormat", &color_rgb_format.to_string());
-        }
-
-        let send = GcalSend::put_json(auth, url, entry)?;
-
-        Ok(Self { send })
+    if let Some(color_rgb_format) = color_rgb_format {
+        url.query_pairs_mut()
+            .append_pair("colorRgbFormat", &color_rgb_format.to_string());
     }
-}
 
-impl GcalCoroutine for GcalCalendarListEntryUpdate {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalCalendarListEntry>, GcalSendError>;
+    let request = gcal_request_json(http_auth, "PUT", url, entry, None)?;
 
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("calendar list entry updated");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    let out = gcal_send(io, request).await?;
+
+    debug!("calendar list entry updated");
+    trace!("out: {out:?}");
+
+    Ok(out)
 }

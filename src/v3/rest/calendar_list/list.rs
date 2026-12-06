@@ -3,18 +3,16 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        query::{append_query_pairs, is_false},
-        rest::{acl::GcalAccessRole, calendar_list::GcalCalendarList},
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    query::{append_query_pairs, is_false},
+    rest::{acl::GcalAccessRole, calendar_list::GcalCalendarList},
+    send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
 
 /// Query parameters for listing the calendar list
@@ -23,7 +21,7 @@ use crate::{
 /// The same set drives [`crate::v3::rest::calendar_list::watch`].
 #[derive(Debug, Clone, Default, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct GcalCalendarListListParams<'a> {
+pub struct GcalCalendarListEntryListParams<'a> {
     /// The maximum number of entries to return per page.
     pub max_results: Option<u32>,
     /// The minimum access role the user must have on the returned
@@ -46,39 +44,28 @@ pub struct GcalCalendarListListParams<'a> {
     pub sync_token: Option<&'a str>,
 }
 
-/// I/O-free coroutine listing the calendars of a user's calendar list
+/// I/O-free coroutine listing the entries of a user's calendar list
 /// (`calendarList.list`).
-pub struct GcalCalendarListList {
-    send: GcalSend<GcalCalendarList>,
-}
+///
+/// Sends the `calendarList.list` request from the given query
+/// parameters.
+pub async fn gcal_calendar_list_entry_list<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    params: &GcalCalendarListEntryListParams<'_>,
+) -> Result<GcalCalendarList, GcalSendError> {
+    debug!("prepare calendar list listing");
+    trace!("params: {params:?}");
 
-impl GcalCalendarListList {
-    /// Builds the `calendarList.list` request from the given query
-    /// parameters.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        params: &GcalCalendarListListParams,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar list listing");
-        trace!("params: {params:?}");
+    let mut url = gcal_api_url(&["users", "me", "calendarList"])?;
+    append_query_pairs(&mut url, params);
 
-        let mut url = gcal_api_url(&["users", "me", "calendarList"])?;
-        append_query_pairs(&mut url, params);
+    let request = gcal_request(http_auth, "GET", url)?;
 
-        let send = GcalSend::get(auth, url);
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("calendar list listed");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalCalendarListList {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalCalendarList>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("calendar list listed");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

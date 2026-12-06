@@ -2,51 +2,37 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/update>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        rest::calendars::GcalCalendar,
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    rest::calendars::GcalCalendar,
+    send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
 
 /// I/O-free coroutine replacing a calendar's metadata
 /// (`calendars.update`).
-pub struct GcalCalendarUpdate {
-    send: GcalSend<GcalCalendar>,
-}
+///
+/// Sends the `calendars.update` request, replacing the metadata of the
+/// given calendar as a whole.
+pub async fn gcal_calendar_update<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+    calendar: &GcalCalendar,
+) -> Result<GcalCalendar, GcalSendError> {
+    debug!("prepare calendar for update");
+    trace!("calendar_id: {calendar_id:?}");
 
-impl GcalCalendarUpdate {
-    /// Builds the `calendars.update` request, replacing the metadata of
-    /// the given calendar as a whole.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        calendar_id: &str,
-        calendar: &GcalCalendar,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar for update");
-        trace!("calendar_id: {calendar_id:?}");
-        trace!("calendar: {calendar:?}");
+    let url = gcal_api_url(&["calendars", calendar_id])?;
+    let request = gcal_request_json(http_auth, "PUT", url, calendar, None)?;
 
-        let url = gcal_api_url(&["calendars", calendar_id])?;
-        let send = GcalSend::put_json(auth, url, calendar)?;
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("calendar updated");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalCalendarUpdate {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalCalendar>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("calendar updated");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

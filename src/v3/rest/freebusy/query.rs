@@ -3,55 +3,42 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        rest::freebusy::{GcalFreeBusyRequest, GcalFreeBusyResponse},
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    rest::freebusy::{GcalFreeBusyRequest, GcalFreeBusyResponse},
+    send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
 
 /// I/O-free coroutine querying the free/busy information of a set of
 /// calendars (`freebusy.query`).
-pub struct GcalFreeBusyQuery {
-    send: GcalSend<GcalFreeBusyResponse>,
-}
+///
+/// Sends the `freebusy.query` request from the given query, whose
+/// interval bounds and calendar list are all required: a query naming
+/// no calendar is refused before anything is asked.
+pub async fn gcal_free_busy_query<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    request: &GcalFreeBusyRequest,
+) -> Result<GcalFreeBusyResponse, GcalSendError> {
+    debug!("prepare calendar free/busy query");
 
-impl GcalFreeBusyQuery {
-    /// Builds the `freebusy.query` request from the given query, whose
-    /// interval bounds and calendar list are all required.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        request: &GcalFreeBusyRequest,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar free/busy query");
-        trace!("request: {request:?}");
-
-        if request.items.is_empty() {
-            let err =
-                GcalSendError::InvalidRequest("Free/busy query needs at least one calendar".into());
-            return Err(err);
-        }
-
-        let url = gcal_api_url(&["freeBusy"])?;
-        let send = GcalSend::post_json(auth, url, request)?;
-
-        Ok(Self { send })
+    if request.items.is_empty() {
+        let err =
+            GcalSendError::InvalidRequest("Free/busy query needs at least one calendar".into());
+        return Err(err);
     }
-}
 
-impl GcalCoroutine for GcalFreeBusyQuery {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalFreeBusyResponse>, GcalSendError>;
+    let url = gcal_api_url(&["freeBusy"])?;
+    let request = gcal_request_json(http_auth, "POST", url, request, None)?;
 
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("free/busy queried");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    let out = gcal_send(io, request).await?;
+
+    debug!("free/busy queried");
+    trace!("out: {out:?}");
+
+    Ok(out)
 }

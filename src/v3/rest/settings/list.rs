@@ -2,18 +2,16 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/settings/list>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        query::append_query_pairs,
-        rest::settings::GcalSettings,
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    query::append_query_pairs,
+    rest::settings::GcalSettings,
+    send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
 
 /// Query parameters for listing user settings (`settings.list`).
@@ -21,7 +19,7 @@ use crate::{
 /// The same set drives [`crate::v3::rest::settings::watch`].
 #[derive(Debug, Clone, Default, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct GcalSettingsListParams<'a> {
+pub struct GcalSettingListParams<'a> {
     /// The maximum number of settings to return per page.
     pub max_results: Option<u32>,
     /// The page token from a previous list response.
@@ -33,37 +31,25 @@ pub struct GcalSettingsListParams<'a> {
 
 /// I/O-free coroutine listing the settings of a user
 /// (`settings.list`).
-pub struct GcalSettingsList {
-    send: GcalSend<GcalSettings>,
-}
+///
+/// Sends the `settings.list` request from the given query parameters.
+pub async fn gcal_setting_list<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    params: &GcalSettingListParams<'_>,
+) -> Result<GcalSettings, GcalSendError> {
+    debug!("prepare calendar settings listing");
+    trace!("params: {params:?}");
 
-impl GcalSettingsList {
-    /// Builds the `settings.list` request from the given query
-    /// parameters.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        params: &GcalSettingsListParams,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar settings listing");
-        trace!("params: {params:?}");
+    let mut url = gcal_api_url(&["users", "me", "settings"])?;
+    append_query_pairs(&mut url, params);
 
-        let mut url = gcal_api_url(&["users", "me", "settings"])?;
-        append_query_pairs(&mut url, params);
+    let request = gcal_request(http_auth, "GET", url)?;
 
-        let send = GcalSend::get(auth, url);
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("settings listed");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalSettingsList {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalSettings>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("settings listed");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

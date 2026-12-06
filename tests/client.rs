@@ -1,19 +1,21 @@
-//! Offline coverage of the standard blocking client: its methods run
-//! against a scripted stream replaying canned HTTP responses, plus the
-//! error paths a real stream can take.
-
-#![cfg(feature = "std")]
+//! Offline coverage of the client trait pair: its methods run over a
+//! scripted implementor answering each request inside io-http's real
+//! layer with canned HTTP responses, plus the error paths a real network
+//! can take, and the std client's redacting `Debug`.
 
 mod common;
 
-use std::{
-    collections::VecDeque,
-    io::{Error as IoError, Read, Result as IoResult, Write},
-};
+use std::{collections::VecDeque, future::Future, pin::pin};
 
 use common::*;
+use io_free::{
+    buffer::{HostBuffers, ReadBuffers},
+    io::Io,
+    net::{Handle, Net, NetError, NetOutput, NetRead, NetYield},
+    pump::{Pump, PumpState},
+};
 use io_gcal::v3::{
-    client::{GcalClientStd, GcalClientStdError},
+    client::{GcalClient, GcalClientError},
     rest::{
         acl::{GcalAccessRole, GcalAclRule, GcalAclScope, GcalAclScopeType},
         calendar_list::GcalCalendarListEntry,
@@ -23,69 +25,110 @@ use io_gcal::v3::{
         freebusy::{GcalFreeBusyRequest, GcalFreeBusyRequestItem},
     },
 };
+use io_http::{
+    coroutine::HttpSendError,
+    layer::{HttpLayer, http_layer},
+};
+use secrecy::SecretString;
 
-/// Stream replaying canned HTTP responses: each read pops and serves
-/// the next response whole; writes are recorded so a test can assert on
-/// the requests the client produced.
-struct ScriptedStream {
+/// Client whose network replays canned HTTP responses: each read serves
+/// the next response whole, each run records the bytes it wrote as one
+/// request, so a test asserts on the requests the methods produced.
+struct Scripted {
     responses: VecDeque<Vec<u8>>,
-    written: Vec<u8>,
+    requests: Vec<String>,
+    failing: bool,
+    http_auth: SecretString,
 }
 
-impl ScriptedStream {
+impl Scripted {
     fn new(responses: impl IntoIterator<Item = Vec<u8>>) -> Self {
         Self {
             responses: responses.into_iter().collect(),
-            written: Vec::new(),
+            requests: Vec::new(),
+            failing: false,
+            http_auth: auth(),
+        }
+    }
+
+    /// A client whose network fails every read.
+    fn failing() -> Self {
+        Self {
+            failing: true,
+            ..Self::new([])
         }
     }
 }
 
-impl Read for ScriptedStream {
-    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
-        let Some(response) = self.responses.pop_front() else {
-            return Ok(0);
+impl GcalClient for Scripted {
+    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, GcalClientError>
+    where
+        F: Future<Output = Result<T, E>>,
+        GcalClientError: From<E>,
+    {
+        let inner = pin!(coroutine);
+        let mut layer = HttpLayer::default();
+        layer.probe = false;
+        let outer = pin!(http_layer(Io::<Net>::new(), inner, &mut layer));
+        let mut buffers = ReadBuffers::new(64, 64 * 1024);
+        let mut pump = Pump::<Net, _, _>::new(outer, &mut buffers);
+        let mut written = Vec::new();
+
+        let output = loop {
+            let (request, mut answer) = match pump.resume() {
+                PumpState::Yielded { request, answer } => (request, answer),
+                PumpState::Complete(output) => break output,
+            };
+
+            match request {
+                NetYield::Connect(_) => answer.reply(NetOutput::Connect(Ok(Handle(0)))),
+                NetYield::TlsUpgrade(_) => answer.reply(NetOutput::TlsUpgrade(Ok(()))),
+                NetYield::Write((_, bytes)) => {
+                    written.extend_from_slice(&bytes);
+                    answer.reply(NetOutput::Write(Ok(())));
+                }
+                NetYield::Close(handle) => {
+                    answer.buffers().remove(handle);
+                    answer.reply(NetOutput::Close(Ok(())));
+                }
+                NetYield::Read(_) if self.failing => {
+                    answer.fail::<NetRead>(NetError::Eof);
+                }
+                NetYield::Read((handle, _)) => {
+                    let response = self.responses.pop_front().unwrap_or_default();
+                    let mut rest = response.as_slice();
+
+                    loop {
+                        let spare = answer.spare(handle).expect("read buffer full");
+                        let n = spare.len().min(rest.len());
+                        spare[..n].copy_from_slice(&rest[..n]);
+                        rest = &rest[n..];
+
+                        if rest.is_empty() {
+                            answer.filled(handle, n);
+                            break;
+                        }
+
+                        answer.buffers().filled(handle, n);
+                    }
+                }
+            }
         };
 
-        assert!(response.len() <= buf.len(), "scripted response too large");
-        buf[..response.len()].copy_from_slice(&response);
-        Ok(response.len())
+        self.requests
+            .push(String::from_utf8_lossy(&written).into_owned());
+
+        Ok(output?)
+    }
+
+    fn http_auth(&self) -> &SecretString {
+        &self.http_auth
     }
 }
 
-impl Write for ScriptedStream {
-    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
-        self.written.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> IoResult<()> {
-        Ok(())
-    }
-}
-
-/// Stream failing every read, to surface I/O errors out of the client.
-struct FailingStream;
-
-impl Read for FailingStream {
-    fn read(&mut self, _: &mut [u8]) -> IoResult<usize> {
-        Err(IoError::other("scripted read failure"))
-    }
-}
-
-impl Write for FailingStream {
-    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> IoResult<()> {
-        Ok(())
-    }
-}
-
-/// Client whose stream serves the given responses in order.
-fn client(responses: Vec<Vec<u8>>) -> GcalClientStd {
-    GcalClientStd::new(ScriptedStream::new(responses), "fake-token")
+/// Client whose network serves the given responses in order.
+fn client(responses: Vec<Vec<u8>>) -> Scripted {
+    Scripted::new(responses)
 }
 
 /// A channel good enough for the watch methods to accept.
@@ -98,15 +141,9 @@ fn channel() -> GcalChannel {
     }
 }
 
-/// The requests the client wrote to its scripted stream.
-fn written(client: &mut GcalClientStd) -> String {
-    let stream = client
-        .stream
-        .as_any_mut()
-        .downcast_mut::<ScriptedStream>()
-        .expect("the client still owns its scripted stream");
-
-    String::from_utf8_lossy(&stream.written).into_owned()
+/// The requests the client wrote, one after the other.
+fn written(client: &mut Scripted) -> String {
+    client.requests.concat()
 }
 
 #[test]
@@ -117,15 +154,13 @@ fn walks_the_calendar_list() {
     ]);
 
     let listed = client
-        .calendar_list_list(&Default::default())
-        .expect("calendar list list")
-        .response;
+        .calendar_list_entry_list(&Default::default())
+        .expect("calendar list list");
     assert_eq!(listed.items.len(), 1);
 
     let entry = client
         .calendar_list_entry_get("primary")
-        .expect("calendar list entry get")
-        .response;
+        .expect("calendar list entry get");
     assert_eq!(entry.summary.as_deref(), Some("Jane"));
 
     let requests = written(&mut client);
@@ -213,10 +248,10 @@ fn walks_an_event_lifecycle() {
         .event_patch("primary", "ev1", &event_body, &Default::default(), None)
         .expect("event patch");
     client
-        .events_list("primary", &Default::default())
+        .event_list("primary", &Default::default())
         .expect("events list");
     client
-        .event_instances("primary", "ev1", &Default::default())
+        .event_instance_list("primary", "ev1", &Default::default())
         .expect("event instances");
     client
         .event_move("primary", "ev1", "other@example.org", None)
@@ -252,20 +287,11 @@ fn reads_the_account_wide_resources() {
         json_response("200 OK", r#"{"calendars":{"primary":{"busy":[]}}}"#),
     ]);
 
+    assert_eq!(client.colors_get().expect("colors get").event.len(), 1);
     assert_eq!(
         client
-            .colors_get()
-            .expect("colors get")
-            .response
-            .event
-            .len(),
-        1
-    );
-    assert_eq!(
-        client
-            .settings_list(&Default::default())
+            .setting_list(&Default::default())
             .expect("settings list")
-            .response
             .items
             .len(),
         1
@@ -274,7 +300,6 @@ fn reads_the_account_wide_resources() {
         client
             .setting_get("timezone")
             .expect("setting get")
-            .response
             .value
             .as_deref(),
         Some("UTC")
@@ -292,7 +317,6 @@ fn reads_the_account_wide_resources() {
         client
             .free_busy_query(&request)
             .expect("free/busy query")
-            .response
             .calendars
             .contains_key("primary")
     );
@@ -313,9 +337,8 @@ fn opens_and_closes_a_notification_channel() {
     };
 
     let opened = client
-        .events_watch("primary", &channel, &Default::default())
-        .expect("events watch")
-        .response;
+        .event_watch("primary", &channel, &Default::default())
+        .expect("events watch");
     assert_eq!(opened.resource_id.as_deref(), Some("res-1"));
 
     client.channel_stop(&opened).expect("channel stop");
@@ -337,9 +360,8 @@ fn manages_the_sharing_of_a_calendar() {
     ]);
 
     let listed = client
-        .acl_list("primary", &Default::default())
-        .expect("acl list")
-        .response;
+        .acl_rule_list("primary", &Default::default())
+        .expect("acl list");
     assert_eq!(listed.items.len(), 1);
 
     client
@@ -384,7 +406,7 @@ fn writes_the_calendar_list() {
         .calendar_list_entry_delete("cal-1")
         .expect("calendar list entry delete");
     client
-        .calendar_list_watch(&channel(), &Default::default())
+        .calendar_list_entry_watch(&channel(), &Default::default())
         .expect("calendar list watch");
 
     let requests = written(&mut client);
@@ -426,7 +448,7 @@ fn writes_the_sharing_of_a_calendar() {
         .acl_rule_patch("primary", "default", &rule, Some(true))
         .expect("acl rule patch");
     client
-        .acl_watch("primary", &channel(), &Default::default())
+        .acl_rule_watch("primary", &channel(), &Default::default())
         .expect("acl watch");
 
     let requests = written(&mut client);
@@ -469,7 +491,7 @@ fn covers_the_remaining_verbs() {
         .event_import("primary", &event, &Default::default())
         .expect("event import");
     client
-        .settings_watch(&channel(), &Default::default())
+        .setting_watch(&channel(), &Default::default())
         .expect("settings watch");
     client
         .calendar_transfer_ownership("cal-1", "new@example.org", true)
@@ -496,35 +518,134 @@ fn surfaces_an_api_error() {
     };
 
     assert!(
-        matches!(&err, GcalClientStdError::Send(send) if send.status() == Some(404)),
+        matches!(&err, GcalClientError::Send(send) if send.status() == Some(404)),
         "got: {err}"
+    );
+    assert!(err.http_send_error().is_none(), "got: {err:?}");
+}
+
+/// A network failing under a method reads as an exchange failure, which
+/// a caller tells from a refusal of the API.
+#[test]
+fn surfaces_a_stream_failure() {
+    let mut client = Scripted::failing();
+
+    let Err(err) = client.colors_get() else {
+        panic!("expected a network error");
+    };
+
+    assert!(
+        matches!(err.http_send_error(), Some(HttpSendError::Net(_))),
+        "got: {err:?}"
     );
 }
 
-#[test]
-fn surfaces_a_stream_failure() {
-    let mut client = GcalClientStd::new(FailingStream, "fake-token");
-
-    let Err(err) = client.colors_get() else {
-        panic!("expected an I/O error");
-    };
-
-    assert!(matches!(err, GcalClientStdError::Io(_)), "got: {err}");
-}
-
-#[test]
-fn swaps_its_stream() {
-    let mut client = GcalClientStd::new(FailingStream, "fake-token");
-    client.set_stream(ScriptedStream::new([json_response("200 OK", "{}")]));
-
-    client.colors_get().expect("colors get after the swap");
-}
-
+#[cfg(feature = "std")]
 #[test]
 fn keeps_the_token_out_of_its_debug_output() {
-    let client = client(vec![]);
+    use io_gcal::v3::client::GcalClientStd;
+
+    let client = GcalClientStd::new(auth(), Default::default());
     let debug = format!("{client:?}");
 
     assert!(debug.contains("GcalClientStd"), "got: {debug}");
     assert!(!debug.contains("fake-token"), "got: {debug}");
+}
+
+/// Client of the std tests: no proxy, so the environment cannot divert
+/// a loopback connection.
+#[cfg(feature = "std")]
+fn std_client() -> io_gcal::v3::client::GcalClientStd {
+    use io_gcal::v3::client::{GcalClientStd, GcalClientStdOptions};
+    use pimalaya_stream::proxy::Proxy;
+
+    let opts = GcalClientStdOptions {
+        proxy: Proxy::None,
+        ..Default::default()
+    };
+
+    GcalClientStd::new(auth(), opts)
+}
+
+/// The std client runs a coroutine over a real connection: `raw` takes
+/// any URL, so a loopback server sees the request line and the
+/// credential, and its answer comes back parsed.
+#[cfg(feature = "std")]
+#[test]
+fn std_client_runs_raw_over_loopback() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    use io_gcal::v3::send::gcal_request;
+    use url::Url;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut req = Vec::new();
+        let mut buf = [0u8; 4096];
+
+        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = sock.read(&mut buf).unwrap();
+            assert!(n > 0, "connection closed mid-request");
+            req.extend_from_slice(&buf[..n]);
+        }
+
+        let body = r#"{"items":[]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(reply.as_bytes()).unwrap();
+        String::from_utf8_lossy(&req).into_owned()
+    });
+
+    let mut client = std_client();
+    let url = format!("http://127.0.0.1:{port}/calendar/v3/users/me/calendarList");
+    let url = Url::parse(&url).unwrap();
+    let request = gcal_request(client.http_auth(), "GET", url).unwrap();
+    let out: serde_json::Value = client.raw(request).unwrap();
+
+    assert_eq!(out, serde_json::json!({"items": []}));
+
+    let req = server.join().unwrap();
+
+    assert!(
+        req.starts_with("GET /calendar/v3/users/me/calendarList HTTP/1.1\r\n"),
+        "got: {req}"
+    );
+    assert!(
+        req.contains("Authorization: Bearer fake-token\r\n"),
+        "got: {req}"
+    );
+}
+
+/// A port nobody listens on fails the std client before any byte of the
+/// request is written: a connect error, never a network one.
+#[cfg(feature = "std")]
+#[test]
+fn std_client_connect_failure_is_a_send_error() {
+    use std::net::TcpListener;
+
+    use io_gcal::v3::send::gcal_request;
+    use url::Url;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let mut client = std_client();
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/x")).unwrap();
+    let request = gcal_request(client.http_auth(), "GET", url).unwrap();
+    let err = client.raw::<serde_json::Value>(request).unwrap_err();
+
+    assert!(
+        matches!(err.http_send_error(), Some(HttpSendError::Connect(_))),
+        "got: {err:?}"
+    );
 }

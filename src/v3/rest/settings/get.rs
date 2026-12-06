@@ -2,46 +2,36 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/settings/get>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        rest::settings::GcalSetting,
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    rest::settings::GcalSetting,
+    send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
 
 /// I/O-free coroutine getting one user setting by id
 /// (`settings.get`).
-pub struct GcalSettingGet {
-    send: GcalSend<GcalSetting>,
-}
+///
+/// Sends the `settings.get` request for the given setting id, such as
+/// `timezone` or `weekStart`.
+pub async fn gcal_setting_get<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    setting: &str,
+) -> Result<GcalSetting, GcalSendError> {
+    debug!("prepare calendar setting retrieval");
+    trace!("setting: {setting:?}");
 
-impl GcalSettingGet {
-    /// Builds the `settings.get` request for the given setting id, such
-    /// as `timezone` or `weekStart`.
-    pub fn new(auth: &HttpAuthBearer, setting: &str) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar setting retrieval");
-        trace!("setting: {setting:?}");
+    let url = gcal_api_url(&["users", "me", "settings", setting])?;
+    let request = gcal_request(http_auth, "GET", url)?;
 
-        let url = gcal_api_url(&["users", "me", "settings", setting])?;
-        let send = GcalSend::get(auth, url);
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("setting retrieved");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalSettingGet {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalSetting>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("setting retrieved");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

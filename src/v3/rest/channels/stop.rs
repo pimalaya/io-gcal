@@ -2,45 +2,35 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/channels/stop>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        rest::channels::GcalChannel,
-        send::{GcalNoResponse, GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    rest::channels::GcalChannel,
+    send::{GcalNoResponse, GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
 
-/// I/O-free coroutine closing a notification channel (`channels.stop`).
-pub struct GcalChannelStop {
-    send: GcalSend<GcalNoResponse>,
-}
+/// I/O-free coroutine closing a notification channel
+/// (`channels.stop`).
+///
+/// Sends the `channels.stop` request for the given channel, which must
+/// carry at least its id and resource id.
+pub async fn gcal_channel_stop<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    channel: &GcalChannel,
+) -> Result<GcalNoResponse, GcalSendError> {
+    debug!("prepare calendar channel stop");
 
-impl GcalChannelStop {
-    /// Builds the `channels.stop` request for the given channel, which
-    /// must carry at least its id and resource id.
-    pub fn new(auth: &HttpAuthBearer, channel: &GcalChannel) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar channel stop");
-        trace!("channel: {channel:?}");
+    let url = gcal_api_url(&["channels", "stop"])?;
+    let request = gcal_request_json(http_auth, "POST", url, channel, None)?;
 
-        let url = gcal_api_url(&["channels", "stop"])?;
-        let send = GcalSend::post_json(auth, url, channel)?;
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("channel stopped");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalChannelStop {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalNoResponse>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("channel stopped");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

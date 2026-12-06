@@ -2,25 +2,23 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/instances>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        query::{append_query_pairs, is_false},
-        rest::events::GcalEvents,
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    query::{append_query_pairs, is_false},
+    rest::events::GcalEvents,
+    send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
 
 /// Query parameters for listing the instances of a recurring event
 /// (`events.instances`).
 #[derive(Debug, Clone, Default, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct GcalEventInstancesParams<'a> {
+pub struct GcalEventInstanceListParams<'a> {
     /// The lower bound, exclusive, on the end time of the returned
     /// instances, as an RFC 3339 timestamp.
     pub time_min: Option<&'a str>,
@@ -47,41 +45,29 @@ pub struct GcalEventInstancesParams<'a> {
 
 /// I/O-free coroutine listing the instances of a recurring event
 /// (`events.instances`).
-pub struct GcalEventInstances {
-    send: GcalSend<GcalEvents>,
-}
+///
+/// Sends the `events.instances` request for the given recurring event.
+pub async fn gcal_event_instance_list<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+    event_id: &str,
+    params: &GcalEventInstanceListParams<'_>,
+) -> Result<GcalEvents, GcalSendError> {
+    debug!("prepare calendar event instances listing");
+    trace!("calendar_id: {calendar_id:?}");
+    trace!("event_id: {event_id:?}");
+    trace!("params: {params:?}");
 
-impl GcalEventInstances {
-    /// Builds the `events.instances` request for the given recurring
-    /// event.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        calendar_id: &str,
-        event_id: &str,
-        params: &GcalEventInstancesParams,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar event instances listing");
-        trace!("calendar_id: {calendar_id:?}");
-        trace!("event_id: {event_id:?}");
-        trace!("params: {params:?}");
+    let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id, "instances"])?;
+    append_query_pairs(&mut url, params);
 
-        let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id, "instances"])?;
-        append_query_pairs(&mut url, params);
+    let request = gcal_request(http_auth, "GET", url)?;
 
-        let send = GcalSend::get(auth, url);
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("event instances listed");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalEventInstances {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalEvents>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("event instances listed");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

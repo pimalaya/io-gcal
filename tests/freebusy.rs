@@ -7,7 +7,7 @@ use common::*;
 use io_gcal::v3::{
     rest::freebusy::{
         GcalFreeBusyRequest, GcalFreeBusyRequestItem, GcalFreeBusyResponse,
-        query::GcalFreeBusyQuery,
+        query::gcal_free_busy_query,
     },
     send::GcalSendError,
 };
@@ -26,11 +26,13 @@ fn request() -> GcalFreeBusyRequest {
 #[test]
 fn queries_the_busy_periods() {
     let body = r#"{"kind":"calendar#freeBusy","timeMin":"2026-08-01T00:00:00Z","timeMax":"2026-08-02T00:00:00Z","calendars":{"primary":{"busy":[{"start":"2026-08-01T09:00:00Z","end":"2026-08-01T10:00:00Z"}]}}}"#;
-    let mut coroutine = GcalFreeBusyQuery::new(&auth(), &request()).unwrap();
-    let (http, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", body));
+    let (http, ret) = exchange(
+        gcal_free_busy_query(IO, &auth(), &request()),
+        &json_response("200 OK", body),
+    );
     let out = ret.unwrap();
 
-    let busy = &out.response.calendars["primary"].busy;
+    let busy = &out.calendars["primary"].busy;
     assert_eq!(busy.len(), 1);
     assert_eq!(busy[0].start.as_deref(), Some("2026-08-01T09:00:00Z"));
     assert_eq!(busy[0].end.as_deref(), Some("2026-08-01T10:00:00Z"));
@@ -50,8 +52,10 @@ fn sends_the_expansion_caps() {
         time_zone: Some(String::from("Europe/Paris")),
         ..request()
     };
-    let mut coroutine = GcalFreeBusyQuery::new(&auth(), &query).unwrap();
-    let (http, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", "{}"));
+    let (http, ret) = exchange(
+        gcal_free_busy_query(IO, &auth(), &query),
+        &json_response("200 OK", "{}"),
+    );
 
     ret.unwrap();
 
@@ -63,7 +67,11 @@ fn sends_the_expansion_caps() {
 
 #[test]
 fn refuses_a_query_without_any_calendar() {
-    let Err(err) = GcalFreeBusyQuery::new(&auth(), &GcalFreeBusyRequest::default()) else {
+    let Some(Err(err)) = refused(gcal_free_busy_query(
+        IO,
+        &auth(),
+        &GcalFreeBusyRequest::default(),
+    )) else {
         panic!("expected an invalid request error");
     };
 

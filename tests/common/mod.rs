@@ -1,12 +1,10 @@
 //! Shared helpers for the offline integration suites.
 //!
-//! Every Calendar coroutine is a single HTTP exchange, so the whole
-//! harness is three steps: resume once to collect the request bytes,
-//! resume again to acknowledge the read request, then feed the canned
-//! response and read the terminal value. [`expect_exchange`] chains the
-//! three and is what nearly every test calls; the individual `expect_*`
-//! steps are there for the tests that assert on the intermediate
-//! states, following the io-imap canonical layout.
+//! Every Calendar coroutine is a single HTTP exchange. [`exchange`] runs one
+//! inside io-http's real layer over a canned response, and returns the
+//! request as written on the wire with the coroutine's output, so that
+//! the suites assert on the exact bytes a host sends; [`refused`] gives
+//! the output of a coroutine failing before it asks anything.
 //!
 //! Each suite compiles this module on its own and uses a subset of it,
 //! so the rest ends up flagged as dead code; suppress the noise at the
@@ -16,13 +14,31 @@
 
 use core::fmt::Debug;
 
-use io_gcal::coroutine::*;
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use std::{future::Future, pin::pin};
+
+use io_free::{
+    buffer::{HostBuffers, ReadBuffer, ReadBuffers},
+    io::Io,
+    net::{Handle, Net, NetOutput, NetYield},
+    pump::{Pump, PumpState},
+};
+use io_http::{
+    coroutine::Http,
+    layer::{HttpLayer, http_layer},
+};
+use secrecy::SecretString;
 use serde::{Serialize, de::DeserializeOwned};
 
-/// The bearer credential every offline test authenticates with.
-pub fn auth() -> HttpAuthBearer {
-    HttpAuthBearer::new("fake-token")
+/// The vocabulary token the tests run the coroutines with.
+pub const IO: Io<Http> = Io::new();
+
+/// The handle every connection of [`layered`] gets.
+const HANDLE: Handle = Handle(0);
+
+/// The `Authorization` header value every offline test authenticates
+/// with.
+pub fn auth() -> SecretString {
+    SecretString::from("Bearer fake-token")
 }
 
 /// Serializes an HTTP/1.1 response: the given status line, the extra
@@ -56,57 +72,84 @@ pub fn empty_response(status: &str) -> Vec<u8> {
     http_response(status, &[("Connection", "keep-alive")], "")
 }
 
-/// Resumes a coroutine and returns the request bytes it wants written.
-pub fn expect_wants_write<C, R>(coroutine: &mut C, arg: Option<&[u8]>) -> Vec<u8>
-where
-    C: GcalCoroutine<Yield = GcalYield, Return = R>,
-    R: Debug,
-{
-    match coroutine.resume(arg) {
-        GcalCoroutineState::Yielded(GcalYield::WantsWrite(bytes)) => bytes,
-        state => panic!("expected WantsWrite, got {state:?}"),
-    }
-}
-
-/// Resumes a coroutine, expecting it to ask for the response bytes.
-pub fn expect_wants_read<C, R>(coroutine: &mut C)
-where
-    C: GcalCoroutine<Yield = GcalYield, Return = R>,
-    R: Debug,
-{
-    match coroutine.resume(None) {
-        GcalCoroutineState::Yielded(GcalYield::WantsRead) => {}
-        state => panic!("expected WantsRead, got {state:?}"),
-    }
-}
-
-/// Feeds `reply` to a coroutine and returns its terminal value.
-pub fn expect_complete<C, R>(coroutine: &mut C, reply: &[u8]) -> R
-where
-    C: GcalCoroutine<Yield = GcalYield, Return = R>,
-    R: Debug,
-{
-    match coroutine.resume(Some(reply)) {
-        GcalCoroutineState::Complete(ret) => ret,
-        state => panic!("expected Complete, got {state:?}"),
-    }
-}
-
-/// Runs a whole exchange: returns the request as written on the wire,
-/// then the terminal value the canned `reply` produces.
+/// Runs a whole exchange inside io-http's layer: returns the request as
+/// written on the wire, then the output the canned `reply` produces.
 ///
 /// The request keeps its original casing, since the query keys the
 /// Calendar API expects are camelCase and the assertions are about
 /// exactly that.
-pub fn expect_exchange<C, R>(coroutine: &mut C, reply: &[u8]) -> (String, R)
-where
-    C: GcalCoroutine<Yield = GcalYield, Return = R>,
-    R: Debug,
-{
-    let bytes = expect_wants_write(coroutine, None);
-    let request = String::from_utf8_lossy(&bytes).into_owned();
-    expect_wants_read(coroutine);
-    (request, expect_complete(coroutine, reply))
+pub fn exchange<F: Future>(coroutine: F, reply: &[u8]) -> (String, F::Output) {
+    let (output, written) = layered(coroutine, &[reply]);
+    let request = String::from_utf8_lossy(&written).into_owned();
+    (request, output)
+}
+
+/// Runs `coroutine` inside io-http's layer, over a network host handing
+/// the canned `reads` in order, then the end of the stream; gives the
+/// output and the bytes written.
+///
+/// Every connection gets the same handle, and the layer probes no idle
+/// connection, so the reads go to whichever exchange asks next.
+pub fn layered<F: Future>(coroutine: F, reads: &[&[u8]]) -> (F::Output, Vec<u8>) {
+    let inner = pin!(coroutine);
+    let mut layer = HttpLayer::default();
+    layer.probe = false;
+    let outer = pin!(http_layer(Io::<Net>::new(), inner, &mut layer));
+    let mut buffers = ReadBuffers::new(64, 64 * 1024 * 1024);
+    let mut pump = Pump::<Net, _, _>::new(outer, &mut buffers);
+    let mut reads = reads.iter();
+    let mut written = Vec::new();
+
+    let output = loop {
+        let (request, mut answer) = match pump.resume() {
+            PumpState::Yielded { request, answer } => (request, answer),
+            PumpState::Complete(output) => break output,
+        };
+
+        match request {
+            NetYield::Connect(_) => answer.reply(NetOutput::Connect(Ok(HANDLE))),
+            NetYield::TlsUpgrade(_) => answer.reply(NetOutput::TlsUpgrade(Ok(()))),
+            NetYield::Write((_, bytes)) => {
+                written.extend_from_slice(&bytes);
+                answer.reply(NetOutput::Write(Ok(())));
+            }
+            NetYield::Close(handle) => {
+                answer.buffers().remove(handle);
+                answer.reply(NetOutput::Close(Ok(())));
+            }
+            NetYield::Read((handle, _)) => {
+                let mut rest = reads.next().copied().unwrap_or_default();
+
+                loop {
+                    let spare = answer.spare(handle).expect("read buffer full");
+                    let n = spare.len().min(rest.len());
+                    spare[..n].copy_from_slice(&rest[..n]);
+                    rest = &rest[n..];
+
+                    if rest.is_empty() {
+                        answer.filled(handle, n);
+                        break;
+                    }
+
+                    answer.buffers().filled(handle, n);
+                }
+            }
+        }
+    };
+
+    (output, written)
+}
+
+/// The output of `coroutine` when it completes before asking anything,
+/// `None` when it asks a request.
+pub fn refused<F: Future>(coroutine: F) -> Option<F::Output> {
+    let coroutine = pin!(coroutine);
+    let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+
+    match pump.resume() {
+        PumpState::Yielded { .. } => None,
+        PumpState::Complete(output) => Some(output),
+    }
 }
 
 /// Returns the request line of a request, without the trailing

@@ -7,9 +7,9 @@ use common::*;
 use io_gcal::v3::{
     rest::calendars::{
         GcalCalendar, GcalConferenceProperties, GcalConferenceSolutionType, GcalEventLabel,
-        GcalLabelProperties, clear::GcalCalendarClear, delete::GcalCalendarDelete,
-        get::GcalCalendarGet, insert::GcalCalendarInsert, patch::GcalCalendarPatch,
-        transfer_ownership::GcalCalendarTransferOwnership, update::GcalCalendarUpdate,
+        GcalLabelProperties, clear::gcal_calendar_clear, delete::gcal_calendar_delete,
+        get::gcal_calendar_get, insert::gcal_calendar_insert, patch::gcal_calendar_patch,
+        transfer_ownership::gcal_calendar_transfer_ownership, update::gcal_calendar_update,
     },
     send::GcalSendError,
 };
@@ -18,15 +18,16 @@ const CALENDAR: &str = r#"{"kind":"calendar#calendar","etag":"\"tag-1\"","id":"c
 
 #[test]
 fn gets_a_calendar() {
-    let mut coroutine = GcalCalendarGet::new(&auth(), "primary").unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", CALENDAR));
+    let (request, ret) = exchange(
+        gcal_calendar_get(IO, &auth(), "primary"),
+        &json_response("200 OK", CALENDAR),
+    );
     let out = ret.unwrap();
 
-    assert_eq!(out.response.summary.as_deref(), Some("Team"));
-    assert_eq!(out.response.time_zone.as_deref(), Some("Europe/Paris"));
+    assert_eq!(out.summary.as_deref(), Some("Team"));
+    assert_eq!(out.time_zone.as_deref(), Some("Europe/Paris"));
     assert_eq!(
-        out.response
-            .conference_properties
+        out.conference_properties
             .map(|properties| properties.allowed_conference_solution_types),
         Some(vec![GcalConferenceSolutionType::HangoutsMeet])
     );
@@ -41,14 +42,13 @@ fn inserts_a_calendar() {
         time_zone: Some(String::from("Europe/Paris")),
         ..Default::default()
     };
-    let mut coroutine = GcalCalendarInsert::new(&auth(), &calendar).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", CALENDAR));
+    let (request, ret) = exchange(
+        gcal_calendar_insert(IO, &auth(), &calendar),
+        &json_response("200 OK", CALENDAR),
+    );
     let out = ret.unwrap();
 
-    assert_eq!(
-        out.response.id.as_deref(),
-        Some("cal-1@group.calendar.google.com")
-    );
+    assert_eq!(out.id.as_deref(), Some("cal-1@group.calendar.google.com"));
 
     assert_eq!(request_line(&request), "POST /calendar/v3/calendars");
     assert_eq!(
@@ -66,7 +66,7 @@ fn refuses_a_calendar_without_a_summary() {
             ..Default::default()
         },
     ] {
-        let Err(err) = GcalCalendarInsert::new(&auth(), &calendar) else {
+        let Some(Err(err)) = refused(gcal_calendar_insert(IO, &auth(), &calendar)) else {
             panic!("expected an invalid request error");
         };
 
@@ -83,8 +83,10 @@ fn updates_a_calendar() {
         summary: Some(String::from("Renamed")),
         ..Default::default()
     };
-    let mut coroutine = GcalCalendarUpdate::new(&auth(), "cal-1", &calendar).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", CALENDAR));
+    let (request, ret) = exchange(
+        gcal_calendar_update(IO, &auth(), "cal-1", &calendar),
+        &json_response("200 OK", CALENDAR),
+    );
 
     ret.unwrap();
 
@@ -98,8 +100,10 @@ fn patches_a_calendar() {
         description: Some(String::from("Patched")),
         ..Default::default()
     };
-    let mut coroutine = GcalCalendarPatch::new(&auth(), "cal-1", &calendar).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &json_response("200 OK", CALENDAR));
+    let (request, ret) = exchange(
+        gcal_calendar_patch(IO, &auth(), "cal-1", &calendar),
+        &json_response("200 OK", CALENDAR),
+    );
 
     ret.unwrap();
 
@@ -109,8 +113,10 @@ fn patches_a_calendar() {
 
 #[test]
 fn deletes_a_calendar() {
-    let mut coroutine = GcalCalendarDelete::new(&auth(), "cal-1").unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+    let (request, ret) = exchange(
+        gcal_calendar_delete(IO, &auth(), "cal-1"),
+        &empty_response("204 No Content"),
+    );
 
     ret.unwrap();
 
@@ -122,8 +128,10 @@ fn deletes_a_calendar() {
 
 #[test]
 fn clears_a_calendar() {
-    let mut coroutine = GcalCalendarClear::new(&auth(), "primary").unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+    let (request, ret) = exchange(
+        gcal_calendar_clear(IO, &auth(), "primary"),
+        &empty_response("204 No Content"),
+    );
 
     ret.unwrap();
 
@@ -138,9 +146,10 @@ fn clears_a_calendar() {
 
 #[test]
 fn transfers_the_ownership_of_a_calendar() {
-    let mut coroutine =
-        GcalCalendarTransferOwnership::new(&auth(), "cal-1", "new@example.org", true).unwrap();
-    let (request, ret) = expect_exchange(&mut coroutine, &empty_response("204 No Content"));
+    let (request, ret) = exchange(
+        gcal_calendar_transfer_ownership(IO, &auth(), "cal-1", "new@example.org", true),
+        &empty_response("204 No Content"),
+    );
 
     ret.unwrap();
 

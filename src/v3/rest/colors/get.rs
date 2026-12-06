@@ -2,44 +2,33 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/colors/get>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        rest::colors::GcalColors,
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    rest::colors::GcalColors,
+    send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
 
 /// I/O-free coroutine getting the event and calendar colour palettes
 /// (`colors.get`).
-pub struct GcalColorsGet {
-    send: GcalSend<GcalColors>,
-}
+///
+/// Sends the `colors.get` request.
+pub async fn gcal_colors_get<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+) -> Result<GcalColors, GcalSendError> {
+    debug!("prepare calendar colors retrieval");
 
-impl GcalColorsGet {
-    /// Builds the `colors.get` request.
-    pub fn new(auth: &HttpAuthBearer) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar colors retrieval");
+    let url = gcal_api_url(&["colors"])?;
+    let request = gcal_request(http_auth, "GET", url)?;
 
-        let url = gcal_api_url(&["colors"])?;
-        let send = GcalSend::get(auth, url);
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("colors retrieved");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalColorsGet {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalColors>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("colors retrieved");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

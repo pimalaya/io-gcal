@@ -4,82 +4,99 @@
 
 //! # io-gcal
 //!
-//! I/O-free coroutines for the [Google Calendar REST API], built on
-//! [io-http] (HTTP/1.1) and pumped by any stream the caller owns.
+//! I/O-free coroutines for the [Google Calendar REST API] on
+//! [io-free](io_free): every method is a plain `async fn` asking
+//! [io-http]'s `HttpSend` of its host instead of performing I/O itself
+//! (the request and the network profile it connects with go up, an owned
+//! response comes back). Who answers it is the application's choice:
+//! io-http's layer over io-free's network requests, one connection per
+//! origin, or an HTTP stack of its own. The `std` feature ships a
+//! ready-made blocking client for callers who just want a working one.
 //!
 //! [Google Calendar REST API]: https://developers.google.com/workspace/calendar/api/v3/reference
 //! [io-http]: https://docs.rs/io-http
 //!
-//! io-gcal is the calendar sibling of [io-gmail] (mail) and
-//! [io-gpeople] (contacts): same shape, same vendor, a third Google API.
-//! The crate name carries the vendor because "calendar" alone says
-//! nothing about who serves it, the way "msgraph" carries it for
-//! Microsoft.
+//! io-gcal is the calendar sibling of [io-gmail] (mail), [io-gpeople]
+//! (contacts) and [io-gtasks] (tasks): same shape, same vendor, another
+//! Google API. The crate name carries the vendor because "calendar"
+//! alone says nothing about who serves it, the way "msgraph" carries it
+//! for Microsoft.
 //!
 //! [io-gmail]: https://docs.rs/io-gmail
 //! [io-gpeople]: https://docs.rs/io-gpeople
+//! [io-gtasks]: https://docs.rs/io-gtasks
 //!
 //! ## Layers and features
 //!
-//! The crate has two of the three standard Pimalaya layers; there is no
-//! CLI:
+//! 1. **I/O-free coroutines** (`client` feature, on by default,
+//!    `no_std`): the whole Calendar REST logic, bound by
+//!    `Yields<HttpSend>` only. Without it the crate keeps the `no_std`
+//!    resource types and the `ical` bridge.
+//! 2. **Client surfaces** ([`v3::client`], `client` feature): the
+//!    [`GcalClient`](v3::client::GcalClient) and
+//!    [`GcalClientAsync`](v3::client::GcalClientAsync) trait pair,
+//!    every method a default over `run`, with no std; and, under the
+//!    `std` feature (implying `client`),
+//!    [`GcalClientStd`](v3::client::GcalClientStd), io-http's blocking
+//!    client over pimalaya-stream's `NetHost`. The crate picks no TLS
+//!    provider: the application enables one on pimalaya-stream.
 //!
-//! 1. **I/O-free coroutines** (`client` feature, on by default, `no_std`):
-//!    the whole Calendar REST logic. Without it the crate keeps the
-//!    `no_std` resource types and the `ical` bridge.
-//! 2. **Std client** ([`v3::client::GcalClientStd`], `std` feature,
-//!    implying `client`): a blocking pump over any stream, with
-//!    `connect` opening the TCP/TLS connection itself behind a TLS
-//!    feature (`rustls-ring` by default, `rustls-aws`, `native-tls`),
-//!    each implying `std`.
+//! The `ical` feature adds the iCalendar projection of an event onto a
+//! VEVENT and back, in [`v3::rest::events::ical`].
 //!
 //! ## Everything lives under v3
 //!
 //! The Calendar REST API is versioned (`/calendar/v3/`), so the crate
-//! is too: the version-agnostic [`coroutine`] contract stays at the
-//! crate root, everything else lives under [`v3`]. The day Calendar
-//! ships a v4, a sibling module slots in without breaking `v3`
-//! consumers.
+//! is too: everything lives under [`v3`]. The day Calendar ships a v4,
+//! a sibling module slots in without breaking `v3` consumers.
 //!
-//! ## The coroutine contract
-//!
-//! Every exchange implements [`coroutine::GcalCoroutine`]: `resume`
-//! takes the bytes read since the last yield and either requests I/O
-//! ([`coroutine::GcalYield`] `WantsRead` / `WantsWrite`) or completes.
-//! The [`gcal_try!`] macro is the coroutine equivalent of `?`.
+//! ## The exchange
 //!
 //! A Calendar call is a single HTTP request/response, so every REST
-//! coroutine is a thin wrapper around one shared primitive,
-//! [`v3::send::GcalSend`]: it builds the authorized request (bearer
-//! token, JSON in and out) and parses either the 2xx body or Calendar's
-//! error envelope into [`v3::send::GcalSendError`]. Redirects are never
-//! followed. The terminal [`v3::send::GcalSendOutput`] carries the
-//! parsed response plus a keep-alive flag so pumps can reuse the
+//! coroutine is a thin wrapper around one shared exchange,
+//! [`v3::send::gcal_send`]: it sends the authorized request built by
+//! [`v3::send::gcal_request`], [`v3::send::gcal_request_json`] or
+//! [`v3::send::gcal_request_with`] (the `Authorization` header value,
+//! JSON in and out, an optional entity tag guard) and parses either the
+//! 2xx body or Calendar's error envelope into
+//! [`v3::send::GcalSendError`], whose [`v3::send::GcalApiError`] keeps
+//! the reasons and the delay the server asked for, since the core cannot
+//! wait by itself. Redirects are never followed: a 3xx fails with
+//! [`v3::send::GcalSendError::UnexpectedRedirect`]. Connections are the
+//! host's: no output carries a keep-alive flag, and a host reuses its
 //! connection across the many small requests a sync makes. Empty 2xx
-//! bodies (delete, clear, transfer ownership, channel stop)
-//! deserialize into the [`v3::send::GcalNoResponse`] unit marker.
+//! bodies (delete, clear, transfer ownership, channel stop) deserialize
+//! into the [`v3::send::GcalNoResponse`] unit marker.
+//!
+//! Every request carries the default `NetProfile` and body bound: a host
+//! serving several backends sets the profile of the backend whose
+//! coroutine it runs.
 //!
 //! ## Naming
 //!
 //! Public items follow `<Domain><Target><Verb><Ext>`: the domain is
 //! `Gcal`, the target-verb pair mirrors the REST method
-//! ([`v3::rest::events::get::GcalEventGet`] for `events.get`,
-//! [`v3::rest::calendars::transfer_ownership::GcalCalendarTransferOwnership`]
+//! ([`v3::rest::events::get::gcal_event_get`] for `events.get`,
+//! [`v3::rest::calendars::transfer_ownership::gcal_calendar_transfer_ownership`]
 //! for `calendars.transferOwnership`) and the extension distinguishes
-//! companions (`Params`, `Error`, `Yield`).
+//! companions (`Params`, `Error`).
 //!
-//! A plural target marks a collection-level method and a singular one
-//! an item-level method, which is what tells
-//! [`v3::rest::events::list::GcalEventsList`] (the events of a
-//! calendar) from [`v3::rest::events::get::GcalEventGet`] (one of
-//! them). Pure data resources omit the verb and keep the name the
-//! reference gives them, collections included:
-//! [`v3::rest::events::GcalEvent`] and [`v3::rest::events::GcalEvents`],
-//! [`v3::rest::acl::GcalAclRule`] and [`v3::rest::acl::GcalAcl`]. Where
-//! Google's own resource name already ends in a noun that reads like a
-//! verb, the stutter is inherited rather than invented:
-//! `calendarList.list` becomes
-//! [`v3::rest::calendar_list::list::GcalCalendarListList`].
+//! The target is singular, a collection-level method included, and it
+//! names what one item of the collection is got as:
+//! [`v3::rest::events::list::gcal_event_list`] lists the events of a
+//! calendar, [`v3::rest::acl::list::gcal_acl_rule_list`] the rules of
+//! its access control list,
+//! [`v3::rest::calendar_list::list::gcal_calendar_list_entry_list`] the
+//! entries of a user's calendar list, and
+//! [`v3::rest::events::instances::gcal_event_instance_list`] the
+//! instances of a recurring event (`events.instances`). A `watch`
+//! method takes the target of the listing it narrows
+//! ([`v3::rest::events::watch::gcal_event_watch`]). Pure data resources
+//! omit the verb and keep the name the reference gives them,
+//! collections included: [`v3::rest::events::GcalEvent`] and
+//! [`v3::rest::events::GcalEvents`], [`v3::rest::acl::GcalAclRule`] and
+//! [`v3::rest::acl::GcalAcl`], [`v3::rest::colors::GcalColors`], whose
+//! single getter is [`v3::rest::colors::get::gcal_colors_get`].
 //!
 //! ## Module layout
 //!
@@ -124,8 +141,9 @@
 //! ## Authentication
 //!
 //! io-gcal does no OAuth itself: the API only accepts OAuth 2.0 bearer
-//! tokens, so the credential is exactly a bare access token, and
-//! minting or refreshing it is the caller's responsibility.
+//! tokens, so the credential is the `Authorization` header value
+//! `Bearer <token>`, held as a `SecretString`, and minting or refreshing
+//! the token is the caller's responsibility.
 //!
 //! ## Intentional omissions
 //!
@@ -138,69 +156,87 @@
 //!
 //! ## Logging
 //!
-//! Coroutines pair a `debug!` lifecycle line with one `trace!` per
-//! input variable in `new()`, and a `debug!` plus `trace!("out: ...")`
-//! when `resume` completes; the crate never logs above `debug!`.
+//! Coroutines pair a `debug!` lifecycle line with one `trace!` per input
+//! variable when they start, request bodies apart (the event, calendar,
+//! rule, entry, channel or free/busy query a request sends is never
+//! logged), and a `debug!` plus `trace!("out: ...")` when they complete,
+//! the parsed response included (the event, calendar, rule, entry or
+//! channel the server returns); the crate never logs above `debug!`. A
+//! URL is logged through io-http's `HttpUrlLog`: its userinfo marked
+//! `[REDACTED]@`, its query values redacted behind their keys. That
+//! redaction does not cover the inputs traced at start: the list, watch,
+//! quick add, move and transfer ownership coroutines trace their sync and
+//! page tokens, `q`, the quick add text, the destination calendar and the
+//! new data owner as they are given.
 //!
 //! ## Example
 //!
-//! Running a coroutine against a caller-owned TLS stream:
+//! A host answering `HttpSend` itself, with an HTTP stack of its own,
+//! matches it in its own loop:
 //!
-//! ```rust,no_run
-//! use std::{
-//!     io::{Read, Write},
-//!     net::TcpStream,
-//!     sync::Arc,
+//! ```rust
+//! # #[cfg(feature = "client")]
+//! # fn main() {
+//! use std::pin::pin;
+//!
+//! use io_free::{
+//!     buffer::ReadBuffer,
+//!     io::Io,
+//!     pump::{Pump, PumpState},
 //! };
+//! use io_gcal::v3::rest::events::list::{GcalEventListParams, gcal_event_list};
+//! use io_http::{
+//!     coroutine::{Http, HttpOutput, HttpSendError, HttpSendParams, HttpYield},
+//!     rfc9110::{response::HttpResponse, status::HttpStatusCode},
+//! };
+//! use secrecy::SecretString;
 //!
-//! use io_gcal::{coroutine::*, v3::rest::events::list::{GcalEventsList, GcalEventsListParams}};
-//! use io_http::rfc6750::bearer::HttpAuthBearer;
-//! use rustls::{ClientConfig, ClientConnection, StreamOwned};
-//! use rustls_platform_verifier::ConfigVerifierExt;
+//! /// The platform's own HTTP stack.
+//! fn platform_send(
+//!     params: HttpSendParams,
+//! ) -> Result<HttpResponse, HttpSendError> {
+//!     let path = params.request.url.path();
+//!     assert_eq!(path, "/calendar/v3/calendars/primary/events");
 //!
-//! let config = ClientConfig::with_platform_verifier().unwrap();
-//! let server_name = "www.googleapis.com".try_into().unwrap();
-//! let conn = ClientConnection::new(Arc::new(config), server_name).unwrap();
-//! let tcp = TcpStream::connect(("www.googleapis.com", 443)).unwrap();
-//! let mut stream = StreamOwned::new(conn, tcp);
+//!     Ok(HttpResponse {
+//!         status: HttpStatusCode(200),
+//!         version: "HTTP/1.1".into(),
+//!         headers: Vec::new(),
+//!         body: br#"{"items":[{"id":"ev1","summary":"Review"}]}"#.to_vec(),
+//!     })
+//! }
 //!
-//! let auth = HttpAuthBearer::new("token");
-//! let params = GcalEventsListParams {
+//! let auth = SecretString::from("Bearer token");
+//! let params = GcalEventListParams {
 //!     max_results: Some(10),
 //!     single_events: true,
 //!     ..Default::default()
 //! };
-//! let mut coroutine = GcalEventsList::new(&auth, "primary", &params).unwrap();
+//! let io = Io::<Http>::new();
+//! let coroutine = pin!(gcal_event_list(io, &auth, "primary", &params));
+//! let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
 //!
-//! let mut arg: Option<&[u8]> = None;
-//! let mut buf = [0u8; 8192];
-//! let mut read = Vec::new();
-//!
-//! let out = loop {
-//!     match coroutine.resume(arg.take()) {
-//!         GcalCoroutineState::Complete(Ok(out)) => break out,
-//!         GcalCoroutineState::Complete(Err(err)) => panic!("{err}"),
-//!         GcalCoroutineState::Yielded(GcalYield::WantsRead) => {
-//!             let n = stream.read(&mut buf).unwrap();
-//!             read.clear();
-//!             read.extend_from_slice(&buf[..n]);
-//!             arg = Some(&read);
-//!         }
-//!         GcalCoroutineState::Yielded(GcalYield::WantsWrite(bytes)) => {
-//!             stream.write_all(&bytes).unwrap();
-//!         }
+//! let events = loop {
+//!     match pump.resume() {
+//!         PumpState::Yielded {
+//!             request: HttpYield::Send(params),
+//!             answer,
+//!         } => answer.reply(HttpOutput::Send(platform_send(params))),
+//!         PumpState::Yielded { .. } => unreachable!("no stream asked"),
+//!         PumpState::Complete(events) => break events.unwrap(),
 //!     }
 //! };
 //!
-//! for event in &out.response.items {
-//!     println!("{:?}: {:?}", event.start, event.summary);
-//! }
+//! assert_eq!(events.items[0].summary.as_deref(), Some("Review"));
+//! # }
+//! # #[cfg(not(feature = "client"))]
+//! # fn main() {}
 //! ```
 
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-#[cfg(feature = "client")]
-pub mod coroutine;
+#[cfg(all(test, feature = "client"))]
+mod script;
 pub mod v3;

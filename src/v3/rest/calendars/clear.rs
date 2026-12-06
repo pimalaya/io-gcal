@@ -2,45 +2,38 @@
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/clear>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
-use log::{debug, trace};
+use alloc::vec::Vec;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::send::{GcalNoResponse, GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-};
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
+use log::{debug, trace};
+use secrecy::SecretString;
+
+use crate::v3::send::{GcalNoResponse, GcalSendError, gcal_api_url, gcal_request_with, gcal_send};
 
 /// I/O-free coroutine deleting every event of a primary calendar
 /// (`calendars.clear`).
-pub struct GcalCalendarClear {
-    send: GcalSend<GcalNoResponse>,
-}
+///
+/// Sends the `calendars.clear` request for the given calendar id.
+///
+/// Only a primary calendar can be cleared; a secondary one is emptied
+/// by deleting it.
+pub async fn gcal_calendar_clear<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+) -> Result<GcalNoResponse, GcalSendError> {
+    debug!("prepare calendar clear");
+    trace!("calendar_id: {calendar_id:?}");
 
-impl GcalCalendarClear {
-    /// Builds the `calendars.clear` request for the given calendar id.
-    ///
-    /// Only a primary calendar can be cleared; a secondary one is
-    /// emptied by deleting it.
-    pub fn new(auth: &HttpAuthBearer, calendar_id: &str) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar clear");
-        trace!("calendar_id: {calendar_id:?}");
+    let url = gcal_api_url(&["calendars", calendar_id, "clear"])?;
+    let content_type = Some("application/json");
+    let request = gcal_request_with(http_auth, "POST", url, content_type, Vec::new(), None)?;
 
-        let url = gcal_api_url(&["calendars", calendar_id, "clear"])?;
-        let send = GcalSend::post_empty(auth, url);
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("calendar cleared");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalCalendarClear {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalNoResponse>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("calendar cleared");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }
