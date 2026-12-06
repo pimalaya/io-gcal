@@ -46,7 +46,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run the live tests
         env:
-          RUST_LOG: trace
+          RUST_LOG: debug
           GCAL_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
         # NOTE: one test at a time: they share the principals, and run
         # together they burst Google's per-user rate limit.
