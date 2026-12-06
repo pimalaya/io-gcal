@@ -16,7 +16,7 @@ Passing that token back on a later listing returns only what changed since. Dele
 
 The token encodes the shape of the listing that produced it, so most filters cannot be combined with it: the API rejects `q`, `iCalUID`, `orderBy`, `timeMin`, `timeMax`, `updatedMin`, `privateExtendedProperty` and `sharedExtendedProperty` alongside a sync token, and refuses an explicit `showDeleted=false`. Every other parameter, `singleEvents` in particular, must stay exactly as it was on the baseline, or the result is undefined. In practice this means a consumer decides once whether it stores series or instances, and never changes its mind without re-baselining.
 
-The crate only puts `showDeleted` on the wire when it is true, so leaving `GcalEventsListParams::show_deleted` false is safe next to a sync token: the parameter is simply absent rather than explicitly false.
+The crate only puts `showDeleted` on the wire when it is true, so leaving `GcalEventListParams::show_deleted` false is safe next to a sync token: the parameter is simply absent rather than explicitly false.
 
 A token eventually expires, and the server answers HTTP 410 rather than degrading silently. `GcalSendError::is_sync_token_expired` recognises it: every 410 is one, whatever reason it gives or none, but the 410 whose reason is `deleted`, which speaks of an event that is gone and not of the token. The only correct recovery is to drop the stored token, clear the local copy and run a full baseline again: the server no longer knows what the consumer missed.
 

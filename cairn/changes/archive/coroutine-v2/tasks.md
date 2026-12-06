@@ -41,7 +41,7 @@ change: coroutine-v2
 
 ## Left for the controller and the owner
 
-- [ ] Fresh review of the port
+- [x] Fresh review of the port (the controller's, before landing; its findings are not itemised here)
 - [ ] The naming of the collection-level methods: a list names the target its items are got as (`gcal_acl_rule_list` for `acl.list`, `gcal_calendar_list_entry_list` for `calendarList.list`, `gcal_event_instance_list` for `events.instances`) and a watch the target of the listing it narrows; `gcal_colors_get` keeps the plural, `colors.get` getting the one `GcalColors` resource, not a list. The alternative reading, the REST resource as target (`gcal_acl_list`, `gcal_calendar_list_list`), is one rename away
 - [ ] The content type is checked for control characters where the request is built, beside the token; io-gtasks leaves its content type to the host's serializer (only its builders set one, a constant): align the two crates one way
 - [x] `GcalClientStd::run` against a loopback server: `raw` takes any URL, so `std_client_runs_raw_over_loopback` and `std_client_connect_failure_is_a_send_error` (tests/client.rs) reach a plain `http` server on 127.0.0.1 with no base URL option; the fixed `GCAL_API_BASE` binds the methods only
@@ -50,4 +50,4 @@ change: coroutine-v2
 - [ ] The no_std check of `--no-default-features --features client` built for the host target only; no bare-metal target was built
 - [ ] Master's `//` comments left in files the port did not rewrite (question 14 of family-migration): src/v3/rest/events/ical.rs (139), tests/events.rs (20), tests/google.rs (24), tests/query.rs (9), tests/send.rs (8), tests/acl.rs (4), tests/channels.rs (4), tests/calendars.rs (2), tests/paths.rs (2)
 - [ ] The consumers (neverest, calendula, carillon, the Android app) move in wave 4 (see the report of this change)
-- [ ] Fold the delta into the spec (requests.md, resources.md, a new client.md, the names in sync.md), log, archive
+- [x] Fold the delta into the spec (requests.md, resources.md, a new client.md, the names in sync.md), log, archive
