@@ -1,4 +1,4 @@
-//! Get the global colour palettes (`colors.get`).
+//! # Get the global colour palettes (`colors.get`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/colors/get>
 

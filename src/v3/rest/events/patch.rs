@@ -1,4 +1,4 @@
-//! Patch an event (`events.patch`).
+//! # Patch an event (`events.patch`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/patch>
 

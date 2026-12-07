@@ -1,9 +1,10 @@
+//! # Free/busy query
+//!
 //! Offline coverage of the free/busy query (`freebusy`): the request
 //! body, the per-calendar answer and the per-calendar errors.
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::{
     rest::freebusy::{
         GcalFreeBusyRequest, GcalFreeBusyRequestItem, GcalFreeBusyResponse,
@@ -11,6 +12,8 @@ use io_gcal::v3::{
     },
     send::GcalSendError,
 };
+
+use crate::scripted::*;
 
 fn request() -> GcalFreeBusyRequest {
     GcalFreeBusyRequest {

@@ -1,4 +1,4 @@
-//! Empty a primary calendar (`calendars.clear`).
+//! # Empty a primary calendar (`calendars.clear`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/clear>
 

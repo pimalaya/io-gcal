@@ -1,4 +1,4 @@
-//! Notification channels (`channels`): stop.
+//! # Notification channels (`channels`): stop
 //!
 //! A channel is the push subscription a `watch` method opens on a
 //! resource. Every `watch` takes a channel as request body and returns

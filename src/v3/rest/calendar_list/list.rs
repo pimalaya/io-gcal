@@ -1,3 +1,5 @@
+//! # List the calendar list of a user (`calendarList.list`)
+//!
 //! List the calendars of a user's calendar list
 //! (`calendarList.list`).
 //!

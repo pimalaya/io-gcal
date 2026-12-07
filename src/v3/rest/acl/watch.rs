@@ -1,3 +1,5 @@
+//! # Watch the access control rules (`acl.watch`)
+//!
 //! Watch the access control rules of a calendar for changes
 //! (`acl.watch`).
 //!

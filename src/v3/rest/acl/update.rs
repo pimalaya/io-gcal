@@ -1,4 +1,4 @@
-//! Replace an access control rule (`acl.update`).
+//! # Replace an access control rule (`acl.update`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/acl/update>
 

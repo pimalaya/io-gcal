@@ -1,4 +1,4 @@
-//! Delete an access control rule (`acl.delete`).
+//! # Delete an access control rule (`acl.delete`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/acl/delete>
 

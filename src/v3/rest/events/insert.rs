@@ -1,4 +1,4 @@
-//! Create an event (`events.insert`).
+//! # Create an event (`events.insert`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/insert>
 

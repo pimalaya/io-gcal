@@ -1,3 +1,5 @@
+//! # Transfer a calendar (`calendars.transferOwnership`)
+//!
 //! Transfer the data ownership of a calendar
 //! (`calendars.transferOwnership`).
 //!

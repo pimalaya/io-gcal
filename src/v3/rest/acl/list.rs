@@ -1,4 +1,4 @@
-//! List the access control rules of a calendar (`acl.list`).
+//! # List the access control rules of a calendar (`acl.list`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/acl/list>
 

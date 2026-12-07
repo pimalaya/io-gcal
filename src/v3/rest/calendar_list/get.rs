@@ -1,4 +1,4 @@
-//! Get one entry of a user's calendar list (`calendarList.get`).
+//! # Get one entry of a user's calendar list (`calendarList.get`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/get>
 

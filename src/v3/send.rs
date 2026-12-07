@@ -1,4 +1,4 @@
-//! The exchange every Google Calendar coroutine runs.
+//! # The exchange every Google Calendar coroutine runs
 //!
 //! [`gcal_request`], [`gcal_request_json`] and [`gcal_request_with`] build
 //! the authorized request (the `Authorization` header value, JSON in and
@@ -18,7 +18,7 @@
 //! # #[cfg(feature = "std")]
 //! # fn main() {
 //! use io_gcal::v3::{
-//!     client::{GcalClient, GcalClientStd, IO},
+//!     client::{GcalClient, IO, std::GcalClientStd},
 //!     send::{gcal_api_url, gcal_request, gcal_send},
 //! };
 //! use secrecy::SecretString;
@@ -66,21 +66,6 @@ use url::Url;
 /// Base URL of the Google Calendar REST API v3.
 pub const GCAL_API_BASE: &str = "https://www.googleapis.com/calendar/v3/";
 
-/// Unit marker deserialized from empty 2xx bodies (DELETE, clear,
-/// transfer ownership, stop).
-#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
-pub struct GcalNoResponse;
-
-impl<'de> Deserialize<'de> for GcalNoResponse {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
-        Ok(Self)
-    }
-}
-
 /// Errors that can occur during a Google Calendar exchange.
 pub enum GcalSendError {
     /// The HTTP exchange failed: the connection could not open
@@ -102,6 +87,65 @@ pub enum GcalSendError {
     /// The server answered with a redirect, to this URL, which is never
     /// followed.
     UnexpectedRedirect(Url),
+}
+
+impl GcalSendError {
+    /// Returns the API error when Calendar answered with a non-2xx
+    /// status.
+    pub fn api(&self) -> Option<&GcalApiError> {
+        match self {
+            Self::Api(err) => Some(err.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Returns the HTTP status code when the error is an API error.
+    pub fn status(&self) -> Option<u16> {
+        self.api().map(|err| err.status)
+    }
+
+    /// Returns how long the server asked to wait before a retry
+    /// ([`GcalApiError::retry_after`]).
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.api().and_then(|err| err.retry_after)
+    }
+
+    /// Whether the error is an API error worth retrying later
+    /// ([`GcalApiError::is_retryable`]).
+    pub fn is_retryable(&self) -> bool {
+        self.api().is_some_and(GcalApiError::is_retryable)
+    }
+
+    /// Whether the error is a rate limit answer
+    /// ([`GcalApiError::is_rate_limited`]).
+    pub fn is_rate_limited(&self) -> bool {
+        self.api().is_some_and(GcalApiError::is_rate_limited)
+    }
+
+    /// Whether the target of the request does not exist (404).
+    pub fn is_not_found(&self) -> bool {
+        self.status() == Some(404)
+    }
+
+    /// Whether the error is an expired or invalid sync token
+    /// ([`GcalApiError::is_sync_token_expired`]), which callers recover
+    /// from by re-baselining a full listing.
+    pub fn is_sync_token_expired(&self) -> bool {
+        self.api().is_some_and(GcalApiError::is_sync_token_expired)
+    }
+
+    /// Whether the error is a failed entity tag guard (412), meaning
+    /// the resource moved since the etag the write carried was read.
+    ///
+    /// A PUT or a DELETE lost with a reused connection is never sent again
+    /// by io-http's layer: it fails with the network error that lost it,
+    /// written once, since its first attempt may have landed. A caller
+    /// sending it again after such a loss reads a 412 from its own landed
+    /// write, which moved the etag the second carries: read the resource
+    /// again before sending the write again.
+    pub fn is_precondition_failed(&self) -> bool {
+        matches!(self.status(), Some(412))
+    }
 }
 
 impl fmt::Display for GcalSendError {
@@ -171,65 +215,6 @@ impl fmt::Debug for GcalSendError {
     }
 }
 
-impl GcalSendError {
-    /// Returns the API error when Calendar answered with a non-2xx
-    /// status.
-    pub fn api(&self) -> Option<&GcalApiError> {
-        match self {
-            Self::Api(err) => Some(err.as_ref()),
-            _ => None,
-        }
-    }
-
-    /// Returns the HTTP status code when the error is an API error.
-    pub fn status(&self) -> Option<u16> {
-        self.api().map(|err| err.status)
-    }
-
-    /// Returns how long the server asked to wait before a retry
-    /// ([`GcalApiError::retry_after`]).
-    pub fn retry_after(&self) -> Option<Duration> {
-        self.api().and_then(|err| err.retry_after)
-    }
-
-    /// Whether the error is an API error worth retrying later
-    /// ([`GcalApiError::is_retryable`]).
-    pub fn is_retryable(&self) -> bool {
-        self.api().is_some_and(GcalApiError::is_retryable)
-    }
-
-    /// Whether the error is a rate limit answer
-    /// ([`GcalApiError::is_rate_limited`]).
-    pub fn is_rate_limited(&self) -> bool {
-        self.api().is_some_and(GcalApiError::is_rate_limited)
-    }
-
-    /// Whether the target of the request does not exist (404).
-    pub fn is_not_found(&self) -> bool {
-        self.status() == Some(404)
-    }
-
-    /// Whether the error is an expired or invalid sync token
-    /// ([`GcalApiError::is_sync_token_expired`]), which callers recover
-    /// from by re-baselining a full listing.
-    pub fn is_sync_token_expired(&self) -> bool {
-        self.api().is_some_and(GcalApiError::is_sync_token_expired)
-    }
-
-    /// Whether the error is a failed entity tag guard (412), meaning
-    /// the resource moved since the etag the write carried was read.
-    ///
-    /// A PUT or a DELETE lost with a reused connection is never sent again
-    /// by io-http's layer: it fails with the network error that lost it,
-    /// written once, since its first attempt may have landed. A caller
-    /// sending it again after such a loss reads a 412 from its own landed
-    /// write, which moved the etag the second carries: read the resource
-    /// again before sending the write again.
-    pub fn is_precondition_failed(&self) -> bool {
-        matches!(self.status(), Some(412))
-    }
-}
-
 /// The Calendar error envelope, read from a non-2xx answer.
 ///
 /// Beside its code and message, the envelope lists reasons in
@@ -259,18 +244,6 @@ pub struct GcalApiError {
     /// it in, [`Self::parse`] leaves it empty.
     pub method: String,
 }
-
-impl fmt::Display for GcalApiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            status, message, ..
-        } = self;
-
-        write!(f, "Calendar API returned HTTP {status}: {message}")
-    }
-}
-
-impl core::error::Error for GcalApiError {}
 
 impl GcalApiError {
     /// Reads the Calendar error envelope out of a non-2xx body, falling
@@ -361,6 +334,33 @@ impl GcalApiError {
     /// as expired: a new baseline loses nothing.
     pub fn is_sync_token_expired(&self) -> bool {
         self.status == 410 && !self.has_reason("deleted")
+    }
+}
+
+impl fmt::Display for GcalApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            status, message, ..
+        } = self;
+
+        write!(f, "Calendar API returned HTTP {status}: {message}")
+    }
+}
+
+impl core::error::Error for GcalApiError {}
+
+/// Unit marker deserialized from empty 2xx bodies (DELETE, clear,
+/// transfer ownership, stop).
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub struct GcalNoResponse;
+
+impl<'de> Deserialize<'de> for GcalNoResponse {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
     }
 }
 
@@ -606,174 +606,5 @@ pub fn parse_api_error(http_status: u16, body: &[u8]) -> (u16, String) {
         (http_status, String::from("unknown Calendar API error"))
     } else {
         (http_status, message)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{format, string::ToString, vec, vec::Vec};
-
-    use io_free::{io::Io, net::NetProfile};
-    use io_http::{
-        coroutine::{Http, HttpSendError, HttpYield},
-        rfc9110::request::{HttpRequest, HttpRequestError},
-        rfc9112::send::Http11SendError,
-    };
-    use secrecy::SecretString;
-    use serde_json::Value;
-
-    use crate::{
-        script::*,
-        v3::send::{
-            GcalNoResponse, GcalSendError, gcal_api_url, gcal_request, gcal_request_with, gcal_send,
-        },
-    };
-
-    const IO: Io<Http> = Io::new();
-
-    fn get(path: &[&str]) -> HttpRequest {
-        let auth = SecretString::from("Bearer fake-token");
-        let url = gcal_api_url(path).unwrap();
-        gcal_request(&auth, "GET", url).unwrap()
-    }
-
-    /// The request asked is the one built, with the default profile, the
-    /// host of its URL written by the host's serializer.
-    #[test]
-    fn request_is_asked_as_built() {
-        let request = get(&["calendars", "primary"]);
-        let run = script(gcal_send::<_, Value>(IO, request), vec![ok(b"{}")]);
-        let wire = run.wire();
-
-        assert!(
-            wire.starts_with("GET /calendar/v3/calendars/primary HTTP/1.1\r\n"),
-            "{wire}"
-        );
-        assert!(wire.contains("host: www.googleapis.com\r\n"), "{wire}");
-        assert!(
-            wire.contains("Authorization: Bearer fake-token\r\n"),
-            "{wire}"
-        );
-        assert!(wire.contains("Accept: application/json\r\n"), "{wire}");
-
-        let HttpYield::Send(params) = &run.asked[0] else {
-            panic!("expected one HttpSend");
-        };
-        assert_eq!(params.profile, NetProfile::default());
-    }
-
-    #[test]
-    fn empty_success_body_reads_as_an_empty_object() {
-        let request = get(&["calendars", "cal-1"]);
-        let run = script(
-            gcal_send::<_, GcalNoResponse>(IO, request),
-            vec![send(204, b"")],
-        );
-        assert_eq!(run.output.unwrap(), GcalNoResponse);
-
-        let request = get(&["calendars", "cal-1"]);
-        let run = script(gcal_send::<_, Value>(IO, request), vec![send(200, b"")]);
-        assert_eq!(run.output.unwrap(), serde_json::json!({}));
-    }
-
-    /// A redirect is a value, never followed nor handed to the host to
-    /// decide; neither its message nor its `Debug` holds the userinfo or
-    /// the query values of the URL it names.
-    #[test]
-    fn redirect_returns_unexpected_redirect() {
-        let location = "https://alice:hunter2@other.example.com/calendar/?token=s3cr3t";
-        let request = get(&["users", "me", "calendarList"]);
-        let reply = send_with(302, &[("Location", location)]);
-        let run = script(gcal_send::<_, Value>(IO, request), vec![reply]);
-
-        assert!(run.decides().is_empty());
-
-        let err = run.output.unwrap_err();
-        let message = err.to_string();
-
-        assert!(
-            matches!(&err, GcalSendError::UnexpectedRedirect(url) if url.as_str() == location),
-            "{err:?}"
-        );
-        assert!(!message.contains("hunter2"), "{message}");
-        assert!(!message.contains("s3cr3t"), "{message}");
-        let shown = "https://[REDACTED]@other.example.com/calendar/?token=[REDACTED]";
-        assert!(message.ends_with(shown), "{message}");
-
-        let debug = format!("{err:?}");
-        assert!(!debug.contains("hunter2"), "{debug}");
-        assert!(!debug.contains("s3cr3t"), "{debug}");
-        assert!(debug.contains(shown), "{debug}");
-    }
-
-    /// A 3xx carrying no location reads as its status.
-    #[test]
-    fn redirect_without_location_returns_api_error() {
-        let request = get(&["users", "me", "calendarList"]);
-        let run = script(gcal_send::<_, Value>(IO, request), vec![send(302, b"")]);
-
-        assert_eq!(run.output.unwrap_err().status(), Some(302));
-    }
-
-    #[test]
-    fn host_failure_returns_send_error() {
-        let request = get(&["colors"]);
-        let reply = fail(HttpSendError::Send(Http11SendError::Eof));
-        let run = script(gcal_send::<_, Value>(IO, request), vec![reply]);
-
-        assert!(matches!(
-            run.output.unwrap_err(),
-            GcalSendError::Send(HttpSendError::Send(Http11SendError::Eof))
-        ));
-    }
-
-    /// The token and the content type are checked where the request is
-    /// built, before anything is asked, and the error names the header,
-    /// never its value.
-    #[test]
-    fn header_value_holding_a_control_character_is_refused() {
-        for token in ["Bearer fake\r\nX-Injected: 1", "Bearer fake\n", "Bearer \0"] {
-            let auth = SecretString::from(token);
-            let url = gcal_api_url(&["colors"]).unwrap();
-            let err = gcal_request(&auth, "GET", url).unwrap_err();
-
-            assert!(
-                matches!(&err, GcalSendError::InvalidRequest(r) if r.contains("Authorization")),
-                "{err:?}"
-            );
-            assert!(!err.to_string().contains("fake"), "{err}");
-        }
-
-        let auth = SecretString::from("Bearer fake-token");
-        let url = gcal_api_url(&["colors"]).unwrap();
-        let content_type = Some("application/json\r\nX-Injected: 1");
-        let err = gcal_request_with(&auth, "POST", url, content_type, Vec::new(), None);
-        let err = err.unwrap_err();
-
-        assert!(
-            matches!(&err, GcalSendError::InvalidRequest(r) if r.contains("Content-Type")),
-            "{err:?}"
-        );
-        assert!(!err.to_string().contains("Injected"), "{err}");
-    }
-
-    /// A method that is not a token is refused by the host's serializer
-    /// and read as an invalid request, as one refused before it is asked.
-    #[test]
-    fn head_refused_by_the_host_is_an_invalid_request() {
-        let auth = SecretString::from("Bearer fake-token");
-        let url = gcal_api_url(&["colors"]).unwrap();
-        let request = gcal_request_with(&auth, "GE T", url, None, Vec::new(), None).unwrap();
-        let refusal = HttpRequestError::InvalidMethod("GE T".into());
-        let reply = fail(HttpSendError::Send(Http11SendError::InvalidRequest(
-            refusal,
-        )));
-        let run = script(gcal_send::<_, Value>(IO, request), vec![reply]);
-
-        assert!(
-            matches!(run.output, Err(GcalSendError::InvalidRequest(_))),
-            "{:?}",
-            run.output
-        );
     }
 }

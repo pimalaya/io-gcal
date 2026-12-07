@@ -1,10 +1,11 @@
+//! # Events
+//!
 //! Offline coverage of the events (`events`): the eleven methods,
 //! their query parameters, the validation they apply and the whole
 //! event representation.
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::{
     rest::{
         channels::{GcalChannel, GcalChannelType},
@@ -33,6 +34,8 @@ use io_gcal::v3::{
     },
     send::GcalSendError,
 };
+
+use crate::scripted::*;
 
 const EVENT: &str = r#"{"kind":"calendar#event","etag":"\"tag-1\"","id":"ev1","status":"confirmed","htmlLink":"https://www.google.com/calendar/event?eid=x","created":"2026-08-01T10:00:00.000Z","updated":"2026-08-02T10:00:00.000Z","summary":"Standup","start":{"dateTime":"2026-08-10T09:00:00+02:00","timeZone":"Europe/Paris"},"end":{"dateTime":"2026-08-10T09:15:00+02:00"},"iCalUID":"ev1@google.com","sequence":0,"eventType":"default","organizer":{"email":"jane@example.org","self":true},"reminders":{"useDefault":true}}"#;
 

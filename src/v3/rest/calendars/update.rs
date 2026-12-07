@@ -1,4 +1,4 @@
-//! Replace a calendar's metadata (`calendars.update`).
+//! # Replace a calendar's metadata (`calendars.update`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/update>
 

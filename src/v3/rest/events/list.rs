@@ -1,4 +1,4 @@
-//! List the events of a calendar (`events.list`).
+//! # List the events of a calendar (`events.list`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/list>
 

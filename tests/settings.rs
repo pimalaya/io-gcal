@@ -1,9 +1,10 @@
+//! # User settings
+//!
 //! Offline coverage of the user settings (`settings`): list, get and
 //! watch.
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::rest::{
     channels::{GcalChannel, GcalChannelType},
     settings::{
@@ -12,6 +13,8 @@ use io_gcal::v3::rest::{
         watch::gcal_setting_watch,
     },
 };
+
+use crate::scripted::*;
 
 const SETTINGS: &str = r#"{"kind":"calendar#settings","etag":"\"col\"","items":[{"kind":"calendar#setting","id":"timezone","value":"Europe/Paris"},{"kind":"calendar#setting","id":"weekStart","value":"1"}],"nextSyncToken":"s1"}"#;
 

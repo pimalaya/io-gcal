@@ -1,3 +1,5 @@
+//! # Google Calendar live suite
+//!
 //! Live tests against the Google Calendar API.
 //!
 //! Google only accepts an OAuth2 Bearer token (no app passwords), and
@@ -76,7 +78,7 @@ use std::{
 };
 
 use io_gcal::v3::{
-    client::{GcalClient, GcalClientError, GcalClientStd, GcalClientStdOptions},
+    client::{GcalClient, connect::GcalClientOptions, error::GcalClientError, std::GcalClientStd},
     rest::{
         acl::{GcalAccessRole, GcalAclRule, GcalAclScope, GcalAclScopeType},
         calendar_list::GcalCalendarListEntry,
@@ -1193,7 +1195,7 @@ fn connect(principal: Principal) -> GcalClientStd {
     env_logger::try_init().ok();
 
     let http_auth = SecretString::from(format!("Bearer {}", token(principal)));
-    GcalClientStd::new(http_auth, GcalClientStdOptions::default())
+    GcalClientStd::new(http_auth, GcalClientOptions::default())
 }
 
 /// The bearer token the run authenticates with.

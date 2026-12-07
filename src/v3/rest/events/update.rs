@@ -1,4 +1,4 @@
-//! Replace an event (`events.update`).
+//! # Replace an event (`events.update`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/update>
 

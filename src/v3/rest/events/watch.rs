@@ -1,4 +1,4 @@
-//! Watch the events of a calendar for changes (`events.watch`).
+//! # Watch the events of a calendar for changes (`events.watch`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/watch>
 

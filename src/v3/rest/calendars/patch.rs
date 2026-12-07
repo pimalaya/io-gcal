@@ -1,4 +1,4 @@
-//! Patch a calendar's metadata (`calendars.patch`).
+//! # Patch a calendar's metadata (`calendars.patch`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/patch>
 

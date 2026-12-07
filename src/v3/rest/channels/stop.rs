@@ -1,4 +1,4 @@
-//! Stop watching a resource through a channel (`channels.stop`).
+//! # Stop watching a resource through a channel (`channels.stop`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/channels/stop>
 

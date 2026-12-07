@@ -1,4 +1,4 @@
-//! Unsubscribe a user from a calendar (`calendarList.delete`).
+//! # Unsubscribe a user from a calendar (`calendarList.delete`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/delete>
 

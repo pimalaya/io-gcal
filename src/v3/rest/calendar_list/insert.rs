@@ -1,4 +1,4 @@
-//! Subscribe a user to a calendar (`calendarList.insert`).
+//! # Subscribe a user to a calendar (`calendarList.insert`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/insert>
 

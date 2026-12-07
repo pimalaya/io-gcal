@@ -1,4 +1,4 @@
-//! Create an access control rule (`acl.insert`).
+//! # Create an access control rule (`acl.insert`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/acl/insert>
 

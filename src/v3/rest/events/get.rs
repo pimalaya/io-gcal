@@ -1,4 +1,4 @@
-//! Get an event (`events.get`).
+//! # Get an event (`events.get`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/get>
 

@@ -1,3 +1,5 @@
+//! # Google Calendar REST API
+//!
 //! Google Calendar REST API, mirroring the reference tree: each
 //! resource is a module and each method a file named after the API
 //! method in snake_case.

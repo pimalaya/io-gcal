@@ -1,4 +1,4 @@
-//! List the instances of a recurring event (`events.instances`).
+//! # List the instances of a recurring event (`events.instances`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/instances>
 

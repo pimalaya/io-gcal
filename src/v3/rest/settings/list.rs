@@ -1,4 +1,4 @@
-//! List the settings of a user (`settings.list`).
+//! # List the settings of a user (`settings.list`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/settings/list>
 

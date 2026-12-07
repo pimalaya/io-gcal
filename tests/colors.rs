@@ -1,9 +1,12 @@
+//! # Colour palettes
+//!
 //! Offline coverage of the colour palettes (`colors`).
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::rest::colors::{GcalColors, get::gcal_colors_get};
+
+use crate::scripted::*;
 
 const COLORS: &str = r##"{"kind":"calendar#colors","updated":"2012-02-14T00:00:00.000Z","calendar":{"1":{"background":"#ac725e","foreground":"#1d1d1d"}},"event":{"1":{"background":"#a4bdfc","foreground":"#1d1d1d"},"2":{"background":"#7ae7bf","foreground":"#1d1d1d"}}}"##;
 

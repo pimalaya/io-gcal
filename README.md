@@ -5,7 +5,7 @@ Google Calendar API client library for Rust
 This library is composed of 2 feature-gated layers:
 
 - Low-level **I/O-free** coroutines (`client` feature, enabled by default): no_std-compatible `async fn`s on [io-free](https://github.com/pimalaya/io-free) containing the whole Calendar API logic, each asking [io-http](https://github.com/pimalaya/io-http)'s `HttpSend` of its host
-- **Client** (`client` feature for the trait pair, `std` feature, enabled by default, for the blocking client): the `GcalClient` and `GcalClientAsync` trait pair, every method a default over one `run`, and `GcalClientStd`, a blocking client keeping one connection per origin
+- **Client** (`client` feature for the trait pair, `connect` for the runtime-free client options, `std` feature, enabled by default, for the blocking client): the `GcalClient` and `GcalClientAsync` trait pair, every method a default over one `run`, and `GcalClientStd`, a blocking client keeping one connection per origin
 
 ## Table of contents
 
@@ -30,7 +30,7 @@ This library is composed of 2 feature-gated layers:
 - **Incremental sync**: enumerate once, then pull only what changed with a sync token, re-baselining when it expires.
 - **iCalendar** (`ical` feature): turn an event, or a series with its instances, into a VEVENT document and back, merged onto the server copy.
 - **Bearer-token authentication**: requests carry the `Authorization: Bearer` value you provide; minting and refreshing it stays under your control.
-- **Client**: a trait pair exposing one method per Calendar REST method over any transport, with no std (`client` feature), and a standard, blocking implementation on [pimalaya-stream](https://github.com/pimalaya/stream) (requires `std` feature). The crate picks no TLS provider: enable one on pimalaya-stream (`rustls-ring`, `rustls-aws` or `native-tls`).
+- **Client**: a trait pair exposing one method per Calendar REST method over any transport, with no std (`client` feature), and a standard, blocking implementation on [pimalaya-stream](https://github.com/pimalaya/stream) (requires `std` feature), its options needing no runtime (`connect` feature, implied by `std`). The crate picks no TLS provider: enable one on pimalaya-stream (`rustls-ring`, `rustls-aws` or `native-tls`).
 
 > [!TIP]
 > I/O Google Calendar is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate the client layers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-gcal/latest/features).

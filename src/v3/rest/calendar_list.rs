@@ -1,3 +1,5 @@
+//! # Calendar list (`calendarList`)
+//!
 //! Calendar list (`calendarList`): list, get, insert, update, patch,
 //! delete, watch.
 //!

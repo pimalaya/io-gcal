@@ -1,3 +1,5 @@
+//! # Std client
+//!
 //! Full std client: list the upcoming events of the primary calendar.
 //!
 //! Lists the events of the primary calendar with recurring series
@@ -16,7 +18,7 @@
 use std::env;
 
 use io_gcal::v3::{
-    client::{GcalClient, GcalClientStd},
+    client::{GcalClient, std::GcalClientStd},
     rest::events::list::GcalEventListParams,
 };
 use secrecy::SecretString;

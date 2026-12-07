@@ -1,4 +1,4 @@
-//! Delete an event (`events.delete`).
+//! # Delete an event (`events.delete`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/delete>
 

@@ -1,4 +1,4 @@
-//! Patch an access control rule (`acl.patch`).
+//! # Patch an access control rule (`acl.patch`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/acl/patch>
 

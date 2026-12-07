@@ -1,3 +1,5 @@
+//! # Calendars (`calendars`)
+//!
 //! Calendars (`calendars`): get, insert, update, patch, delete, clear,
 //! transfer ownership.
 //!

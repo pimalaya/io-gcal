@@ -1,4 +1,4 @@
-//! Free/busy information (`freebusy`): query.
+//! # Free/busy information (`freebusy`): query
 //!
 //! The one resource that answers a question rather than exposing a
 //! stored entity: given a time interval and a set of calendars, it

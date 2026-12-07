@@ -1,4 +1,4 @@
-//! Get one setting of a user (`settings.get`).
+//! # Get one setting of a user (`settings.get`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/settings/get>
 

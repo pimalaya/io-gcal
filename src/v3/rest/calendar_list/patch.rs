@@ -1,4 +1,4 @@
-//! Patch one entry of a user's calendar list (`calendarList.patch`).
+//! # Patch one entry of a user's calendar list (`calendarList.patch`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/patch>
 

@@ -1,3 +1,5 @@
+//! # Events (`events`)
+//!
 //! Events (`events`): list, get, insert, update, patch, delete,
 //! import, instances, move, quick add, watch.
 //!

@@ -1,10 +1,13 @@
+//! # Notification channels
+//!
 //! Offline coverage of the notification channels (`channels`): the
 //! stop method and the channel representation every watch shares.
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::rest::channels::{GcalChannel, GcalChannelType, stop::gcal_channel_stop};
+
+use crate::scripted::*;
 
 #[test]
 fn stops_a_channel() {

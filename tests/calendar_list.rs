@@ -1,9 +1,10 @@
+//! # Calendar list
+//!
 //! Offline coverage of the calendar list (`calendarList`): the seven
 //! methods, the colour format switch and the entry representation.
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::{
     rest::{
         acl::GcalAccessRole,
@@ -23,6 +24,8 @@ use io_gcal::v3::{
     },
     send::GcalSendError,
 };
+
+use crate::scripted::*;
 
 const ENTRY: &str = r##"{"kind":"calendar#calendarListEntry","id":"primary","summary":"Jane","accessRole":"owner","primary":true,"selected":true,"backgroundColor":"#0088aa","foregroundColor":"#ffffff","defaultReminders":[{"method":"popup","minutes":10}],"notificationSettings":{"notifications":[{"type":"eventCreation","method":"email"}]}}"##;
 

@@ -1,4 +1,4 @@
-//! Move an event to another calendar (`events.move`).
+//! # Move an event to another calendar (`events.move`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/move>
 

@@ -1,4 +1,4 @@
-//! Import an event into a calendar (`events.import`).
+//! # Import an event into a calendar (`events.import`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/import>
 

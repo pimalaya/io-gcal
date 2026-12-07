@@ -1,3 +1,5 @@
+//! # Replace a calendar list entry (`calendarList.update`)
+//!
 //! Replace one entry of a user's calendar list
 //! (`calendarList.update`).
 //!

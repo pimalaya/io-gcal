@@ -1,4 +1,4 @@
-//! Create an event from a piece of text (`events.quickAdd`).
+//! # Create an event from a piece of text (`events.quickAdd`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/quickAdd>
 

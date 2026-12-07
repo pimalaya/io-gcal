@@ -1,4 +1,4 @@
-//! Create a secondary calendar (`calendars.insert`).
+//! # Create a secondary calendar (`calendars.insert`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/insert>
 

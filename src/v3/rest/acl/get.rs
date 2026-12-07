@@ -1,4 +1,4 @@
-//! Get an access control rule (`acl.get`).
+//! # Get an access control rule (`acl.get`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/acl/get>
 

@@ -1,9 +1,10 @@
+//! # Calendars
+//!
 //! Offline coverage of the calendars (`calendars`): the seven methods,
 //! their validation and the calendar representation.
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::{
     rest::calendars::{
         GcalCalendar, GcalConferenceProperties, GcalConferenceSolutionType, GcalEventLabel,
@@ -13,6 +14,8 @@ use io_gcal::v3::{
     },
     send::GcalSendError,
 };
+
+use crate::scripted::*;
 
 const CALENDAR: &str = r#"{"kind":"calendar#calendar","etag":"\"tag-1\"","id":"cal-1@group.calendar.google.com","summary":"Team","description":"The team calendar","location":"Paris","timeZone":"Europe/Paris","conferenceProperties":{"allowedConferenceSolutionTypes":["hangoutsMeet"]}}"#;
 

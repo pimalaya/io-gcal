@@ -1,4 +1,4 @@
-//! Watch the settings of a user for changes (`settings.watch`).
+//! # Watch the settings of a user for changes (`settings.watch`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/settings/watch>
 

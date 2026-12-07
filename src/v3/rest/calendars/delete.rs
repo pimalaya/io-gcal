@@ -1,4 +1,4 @@
-//! Delete a secondary calendar (`calendars.delete`).
+//! # Delete a secondary calendar (`calendars.delete`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/delete>
 

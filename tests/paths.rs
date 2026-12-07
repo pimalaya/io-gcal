@@ -1,12 +1,13 @@
+//! # Request paths
+//!
 //! Offline coverage of the request path: every coroutine taking an id
 //! writes it as one encoded segment, and refuses an id that names no
 //! segment.
 
-mod common;
+mod scripted;
 
 use core::future::Future;
 
-use common::*;
 use io_gcal::v3::{
     rest::{
         acl::{
@@ -36,6 +37,8 @@ use io_gcal::v3::{
     },
     send::GcalSendError,
 };
+
+use crate::scripted::*;
 
 /// The path of the request a coroutine writes, after its method, or the
 /// error it fails with before writing anything.

@@ -1,9 +1,10 @@
+//! # Access control rules
+//!
 //! Offline coverage of the access control rules (`acl`): the seven
 //! methods, their query parameters and the rule representation.
 
-mod common;
+mod scripted;
 
-use common::*;
 use io_gcal::v3::rest::{
     acl::{
         GcalAccessRole, GcalAclRule, GcalAclScope, GcalAclScopeType,
@@ -17,6 +18,8 @@ use io_gcal::v3::rest::{
     },
     channels::{GcalChannel, GcalChannelType},
 };
+
+use crate::scripted::*;
 
 const RULE: &str = r#"{"kind":"calendar#aclRule","etag":"\"tag-1\"","id":"user:jane@example.org","role":"writer","scope":{"type":"user","value":"jane@example.org"}}"#;
 

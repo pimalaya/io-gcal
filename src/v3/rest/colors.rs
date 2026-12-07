@@ -1,4 +1,4 @@
-//! Colours (`colors`): get.
+//! # Colours (`colors`): get
 //!
 //! The global palettes an event's `colorId` and a calendar list entry's
 //! `colorId` refer to.

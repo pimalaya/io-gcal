@@ -1,3 +1,5 @@
+//! # Access control rules (`acl`)
+//!
 //! Access control rules (`acl`): list, get, insert, update, patch,
 //! delete, watch.
 //!

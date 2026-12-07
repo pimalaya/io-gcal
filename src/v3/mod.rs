@@ -1,4 +1,4 @@
-//! Google Calendar API v3.
+//! # Google Calendar API v3
 //!
 //! `rest` mirrors the REST resource tree (`acl`, `calendarList`,
 //! `calendars`, `channels`, `colors`, `events`, `freebusy`,

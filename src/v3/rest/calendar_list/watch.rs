@@ -1,4 +1,4 @@
-//! Watch a user's calendar list for changes (`calendarList.watch`).
+//! # Watch a user's calendar list for changes (`calendarList.watch`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/watch>
 

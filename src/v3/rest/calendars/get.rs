@@ -1,4 +1,4 @@
-//! Get a calendar (`calendars.get`).
+//! # Get a calendar (`calendars.get`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendars/get>
 

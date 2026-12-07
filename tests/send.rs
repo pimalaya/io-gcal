@@ -1,29 +1,36 @@
-//! Offline coverage of the transport every coroutine delegates to:
-//! the authorized request builder, the JSON parsing, the error
-//! envelope, the redirect refusal and the refusal of a request that
-//! would split.
+//! # The exchange
+//!
+//! The transport every coroutine delegates to: the authorized request
+//! builder, the JSON parsing, the error envelope, the redirect refusal and
+//! the refusal of a request that would split.
 
-mod common;
+mod scripted;
 
 use core::{error::Error, future::Future, time::Duration};
 
-use common::*;
+use io_free::net::NetProfile;
 use io_gcal::v3::{
     rest::{
         calendars::{delete::gcal_calendar_delete, get::gcal_calendar_get},
         colors::get::gcal_colors_get,
     },
     send::{
-        GCAL_API_BASE, GcalApiError, GcalNoResponse, GcalSendError, gcal_api_url,
+        GCAL_API_BASE, GcalApiError, GcalNoResponse, GcalSendError, gcal_api_url, gcal_request,
         gcal_request_with, gcal_send, parse_api_error,
     },
 };
-use io_http::rfc3986::query::{
-    HttpQuerySerializeError, http_query_append, http_query_field_serialize,
+use io_http::{
+    coroutine::{HttpSendError, HttpYield},
+    rfc3986::query::{HttpQuerySerializeError, http_query_append, http_query_field_serialize},
+    rfc9110::request::{HttpRequest, HttpRequestError},
+    rfc9112::send::Http11SendError,
 };
 use secrecy::SecretString;
 use serde::Serialize;
+use serde_json::Value;
 use url::Url;
+
+use crate::scripted::*;
 
 #[test]
 fn targets_the_versioned_api_base() {
@@ -439,4 +446,150 @@ fn refuses_a_parameter_the_query_cannot_carry() {
         );
         assert!(err.source().is_none());
     }
+}
+
+fn get(path: &[&str]) -> HttpRequest {
+    let auth = SecretString::from("Bearer fake-token");
+    let url = gcal_api_url(path).unwrap();
+    gcal_request(&auth, "GET", url).unwrap()
+}
+
+/// The request asked is the one built, with the default profile, the
+/// host of its URL written by the host's serializer.
+#[test]
+fn request_is_asked_as_built() {
+    let request = get(&["calendars", "primary"]);
+    let run = script(gcal_send::<_, Value>(IO, request), vec![ok(b"{}")]);
+    let wire = run.wire();
+
+    assert!(
+        wire.starts_with("GET /calendar/v3/calendars/primary HTTP/1.1\r\n"),
+        "{wire}"
+    );
+    assert!(wire.contains("host: www.googleapis.com\r\n"), "{wire}");
+    assert!(
+        wire.contains("Authorization: Bearer fake-token\r\n"),
+        "{wire}"
+    );
+    assert!(wire.contains("Accept: application/json\r\n"), "{wire}");
+
+    let HttpYield::Send(params) = &run.asked[0] else {
+        panic!("expected one HttpSend");
+    };
+    assert_eq!(params.profile, NetProfile::default());
+}
+
+#[test]
+fn empty_success_body_reads_as_an_empty_object() {
+    let request = get(&["calendars", "cal-1"]);
+    let run = script(
+        gcal_send::<_, GcalNoResponse>(IO, request),
+        vec![send(204, b"")],
+    );
+    assert_eq!(run.output.unwrap(), GcalNoResponse);
+
+    let request = get(&["calendars", "cal-1"]);
+    let run = script(gcal_send::<_, Value>(IO, request), vec![send(200, b"")]);
+    assert_eq!(run.output.unwrap(), serde_json::json!({}));
+}
+
+/// A redirect is a value, never followed nor handed to the host to
+/// decide; neither its message nor its `Debug` holds the userinfo or
+/// the query values of the URL it names.
+#[test]
+fn redirect_returns_unexpected_redirect() {
+    let location = "https://alice:hunter2@other.example.com/calendar/?token=s3cr3t";
+    let request = get(&["users", "me", "calendarList"]);
+    let reply = send_with(302, &[("Location", location)]);
+    let run = script(gcal_send::<_, Value>(IO, request), vec![reply]);
+
+    assert!(run.decides().is_empty());
+
+    let err = run.output.unwrap_err();
+    let message = err.to_string();
+
+    assert!(
+        matches!(&err, GcalSendError::UnexpectedRedirect(url) if url.as_str() == location),
+        "{err:?}"
+    );
+    assert!(!message.contains("hunter2"), "{message}");
+    assert!(!message.contains("s3cr3t"), "{message}");
+    let shown = "https://[REDACTED]@other.example.com/calendar/?token=[REDACTED]";
+    assert!(message.ends_with(shown), "{message}");
+
+    let debug = format!("{err:?}");
+    assert!(!debug.contains("hunter2"), "{debug}");
+    assert!(!debug.contains("s3cr3t"), "{debug}");
+    assert!(debug.contains(shown), "{debug}");
+}
+
+/// A 3xx carrying no location reads as its status.
+#[test]
+fn redirect_without_location_returns_api_error() {
+    let request = get(&["users", "me", "calendarList"]);
+    let run = script(gcal_send::<_, Value>(IO, request), vec![send(302, b"")]);
+
+    assert_eq!(run.output.unwrap_err().status(), Some(302));
+}
+
+#[test]
+fn host_failure_returns_send_error() {
+    let request = get(&["colors"]);
+    let reply = fail(HttpSendError::Send(Http11SendError::Eof));
+    let run = script(gcal_send::<_, Value>(IO, request), vec![reply]);
+
+    assert!(matches!(
+        run.output.unwrap_err(),
+        GcalSendError::Send(HttpSendError::Send(Http11SendError::Eof))
+    ));
+}
+
+/// The token and the content type are checked where the request is
+/// built, before anything is asked, and the error names the header,
+/// never its value.
+#[test]
+fn header_value_holding_a_control_character_is_refused() {
+    for token in ["Bearer fake\r\nX-Injected: 1", "Bearer fake\n", "Bearer \0"] {
+        let auth = SecretString::from(token);
+        let url = gcal_api_url(&["colors"]).unwrap();
+        let err = gcal_request(&auth, "GET", url).unwrap_err();
+
+        assert!(
+            matches!(&err, GcalSendError::InvalidRequest(r) if r.contains("Authorization")),
+            "{err:?}"
+        );
+        assert!(!err.to_string().contains("fake"), "{err}");
+    }
+
+    let auth = SecretString::from("Bearer fake-token");
+    let url = gcal_api_url(&["colors"]).unwrap();
+    let content_type = Some("application/json\r\nX-Injected: 1");
+    let err = gcal_request_with(&auth, "POST", url, content_type, Vec::new(), None);
+    let err = err.unwrap_err();
+
+    assert!(
+        matches!(&err, GcalSendError::InvalidRequest(r) if r.contains("Content-Type")),
+        "{err:?}"
+    );
+    assert!(!err.to_string().contains("Injected"), "{err}");
+}
+
+/// A method that is not a token is refused by the host's serializer
+/// and read as an invalid request, as one refused before it is asked.
+#[test]
+fn head_refused_by_the_host_is_an_invalid_request() {
+    let auth = SecretString::from("Bearer fake-token");
+    let url = gcal_api_url(&["colors"]).unwrap();
+    let request = gcal_request_with(&auth, "GE T", url, None, Vec::new(), None).unwrap();
+    let refusal = HttpRequestError::InvalidMethod("GE T".into());
+    let reply = fail(HttpSendError::Send(Http11SendError::InvalidRequest(
+        refusal,
+    )));
+    let run = script(gcal_send::<_, Value>(IO, request), vec![reply]);
+
+    assert!(
+        matches!(run.output, Err(GcalSendError::InvalidRequest(_))),
+        "{:?}",
+        run.output
+    );
 }

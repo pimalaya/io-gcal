@@ -1,3 +1,5 @@
+//! # Query the free/busy information (`freebusy.query`)
+//!
 //! Query the free/busy information of a set of calendars
 //! (`freebusy.query`).
 //!
