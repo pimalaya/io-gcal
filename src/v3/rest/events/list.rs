@@ -5,13 +5,15 @@
 use alloc::string::String;
 
 use io_free::{io::Io, vocab::Yields};
-use io_http::coroutine::HttpSend;
+use io_http::{
+    coroutine::HttpSend,
+    rfc3986::query::{http_query_append, http_query_is_false},
+};
 use log::{debug, trace};
 use secrecy::SecretString;
 use serde::Serialize;
 
 use crate::v3::{
-    query::{append_query_pairs, is_false},
     rest::events::{GcalEventType, GcalEvents},
     send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
@@ -68,15 +70,15 @@ pub struct GcalEventListParams<'a> {
     pub shared_extended_property: &'a [String],
     /// Whether to expand recurring events into their instances rather
     /// than returning the underlying series.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "http_query_is_false")]
     pub single_events: bool,
     /// Whether to include the deleted events and the cancelled
     /// instances of a recurring series.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "http_query_is_false")]
     pub show_deleted: bool,
     /// Whether to include the invitations the user has not responded
     /// to yet.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "http_query_is_false")]
     pub show_hidden_invitations: bool,
     /// The sync token from the last page of a previous listing,
     /// restricting the response to what changed since then. An expired
@@ -118,7 +120,7 @@ pub async fn gcal_event_list<V: Yields<HttpSend>>(
     trace!("params: {params:?}");
 
     let mut url = gcal_api_url(&["calendars", calendar_id, "events"])?;
-    append_query_pairs(&mut url, params);
+    http_query_append(&mut url, params)?;
 
     let request = gcal_request(http_auth, "GET", url)?;
 

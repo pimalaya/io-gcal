@@ -3,13 +3,15 @@
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/insert>
 
 use io_free::{io::Io, vocab::Yields};
-use io_http::coroutine::HttpSend;
+use io_http::{
+    coroutine::HttpSend,
+    rfc3986::query::{http_query_append, http_query_is_false},
+};
 use log::{debug, trace};
 use secrecy::SecretString;
 use serde::Serialize;
 
 use crate::v3::{
-    query::{append_query_pairs, is_false},
     rest::events::{GcalEvent, GcalEventDateTime, GcalSendUpdates},
     send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
@@ -31,7 +33,7 @@ pub struct GcalEventInsertParams {
     pub max_attendees: Option<u32>,
     /// Whether the client supports attachments; they are dropped
     /// otherwise.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "http_query_is_false")]
     pub supports_attachments: bool,
 }
 
@@ -75,7 +77,7 @@ pub async fn gcal_event_insert<V: Yields<HttpSend>>(
     }
 
     let mut url = gcal_api_url(&["calendars", calendar_id, "events"])?;
-    append_query_pairs(&mut url, params);
+    http_query_append(&mut url, params)?;
 
     let request = gcal_request_json(http_auth, "POST", url, event, None)?;
 

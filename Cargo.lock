@@ -502,7 +502,7 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#45a7cce00721c6bb0670a8a009aa20c6e9727c3c"
+source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#840cad1d32474b0dc03031ea3513a40468492d3c"
 
 [[package]]
 name = "io-gcal"
@@ -525,7 +525,7 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#8e838502cfb11f3682e4382dff0bb7bf18f52e44"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#08724f7ba54eeea92d7f20f07926bc4b38a4ce3e"
 dependencies = [
  "base64-codec",
  "httparse",
@@ -533,6 +533,7 @@ dependencies = [
  "log",
  "pimalaya-stream",
  "secrecy",
+ "serde",
  "url",
 ]
 

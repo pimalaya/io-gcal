@@ -5,12 +5,11 @@
 use alloc::vec::Vec;
 
 use io_free::{io::Io, vocab::Yields};
-use io_http::coroutine::HttpSend;
+use io_http::{coroutine::HttpSend, rfc3986::query::http_query_field_serialize};
 use log::{debug, trace};
 use secrecy::SecretString;
 
 use crate::v3::{
-    query::to_field_pairs,
     rest::events::{GcalEvent, GcalSendUpdates},
     send::{GcalSendError, gcal_api_url, gcal_request_with, gcal_send},
 };
@@ -39,10 +38,11 @@ pub async fn gcal_event_move<V: Yields<HttpSend>>(
 
     let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id, "move"])?;
 
+    let send_updates = http_query_field_serialize("sendUpdates", &send_updates)?;
+
     url.query_pairs_mut()
         .append_pair("destination", destination);
-    url.query_pairs_mut()
-        .extend_pairs(to_field_pairs("sendUpdates", &send_updates));
+    url.query_pairs_mut().extend_pairs(send_updates);
 
     let content_type = Some("application/json");
     let request = gcal_request_with(http_auth, "POST", url, content_type, Vec::new(), None)?;

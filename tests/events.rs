@@ -1288,3 +1288,46 @@ fn hides_the_access_codes_of_an_entry_point_from_its_debug() {
     let debug = format!("{:?}", GcalEntryPoint::default());
     assert!(!debug.contains("[REDACTED]"), "{debug}");
 }
+
+/// The whole request line of a listing and of a quick add: the order
+/// of the parameters, the repeated keys and the encoding.
+#[test]
+fn writes_the_whole_query_of_a_listing_and_of_a_quick_add() {
+    let private = [String::from("kind=io-gcal")];
+    let params = GcalEventListParams {
+        q: Some("stand up"),
+        event_types: &[GcalEventType::Default, GcalEventType::OutOfOffice],
+        ical_uid: Some("ev1@google.com"),
+        time_min: Some("2026-08-01T00:00:00Z"),
+        max_results: Some(50),
+        order_by: Some(GcalEventOrderBy::StartTime),
+        private_extended_property: &private,
+        single_events: true,
+        sync_token: Some("s/1+2="),
+        ..Default::default()
+    };
+    let (request, ret) = exchange(
+        gcal_event_list(IO, &auth(), "primary", &params),
+        &json_response("200 OK", "{}"),
+    );
+
+    ret.unwrap();
+
+    assert_eq!(
+        request_line(&request),
+        "GET /calendar/v3/calendars/primary/events?q=stand+up&eventTypes=default&eventTypes=outOfOffice&iCalUID=ev1%40google.com&timeMin=2026-08-01T00%3A00%3A00Z&maxResults=50&orderBy=startTime&privateExtendedProperty=kind%3Dio-gcal&singleEvents=true&syncToken=s%2F1%2B2%3D"
+    );
+
+    let send_updates = Some(GcalSendUpdates::ExternalOnly);
+    let (request, ret) = exchange(
+        gcal_event_quick_add(IO, &auth(), "primary", "Lunch at 12pm", send_updates),
+        &json_response("200 OK", EVENT),
+    );
+
+    ret.unwrap();
+
+    assert_eq!(
+        request_line(&request),
+        "POST /calendar/v3/calendars/primary/events/quickAdd?text=Lunch+at+12pm&sendUpdates=externalOnly"
+    );
+}

@@ -112,11 +112,10 @@
 //! list yet, so that it reads and is written back as it came; the
 //! labels the reference leaves open, such as the features of a
 //! conference entry point, stay strings. List methods take borrowed
-//! `*Params` structs flattened into query pairs by
-//! [`v3::query::to_query_pairs`], a tiny `no_std` serde serializer that
-//! emits the repeated-key sequences Calendar expects; the methods
-//! carrying one or two scalar parameters take them positionally
-//! instead.
+//! `*Params` structs flattened into query pairs by io-http's
+//! `http_query_append`, which emits the repeated-key sequences Calendar
+//! expects, a refused one failing the call; the methods carrying one or
+//! two scalar parameters take them positionally instead.
 //!
 //! ## Watching and incremental sync
 //!
@@ -180,7 +179,7 @@
 //! use std::pin::pin;
 //!
 //! use io_free::{
-//!     buffer::ReadBuffer,
+//!     buffer::ReadBufferNone,
 //!     io::Io,
 //!     pump::{Pump, PumpState},
 //! };
@@ -214,7 +213,8 @@
 //! };
 //! let io = Io::<Http>::new();
 //! let coroutine = pin!(gcal_event_list(io, &auth, "primary", &params));
-//! let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+//! let buffers = ReadBufferNone::default();
+//! let mut pump = Pump::<Http, _, _>::new(coroutine, buffers);
 //!
 //! let events = loop {
 //!     match pump.resume() {

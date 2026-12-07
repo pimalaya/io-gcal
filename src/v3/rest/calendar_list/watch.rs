@@ -3,12 +3,11 @@
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/watch>
 
 use io_free::{io::Io, vocab::Yields};
-use io_http::coroutine::HttpSend;
+use io_http::{coroutine::HttpSend, rfc3986::query::http_query_append};
 use log::{debug, trace};
 use secrecy::SecretString;
 
 use crate::v3::{
-    query::append_query_pairs,
     rest::{calendar_list::list::GcalCalendarListEntryListParams, channels::GcalChannel},
     send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
@@ -30,7 +29,7 @@ pub async fn gcal_calendar_list_entry_watch<V: Yields<HttpSend>>(
     trace!("params: {params:?}");
 
     let mut url = gcal_api_url(&["users", "me", "calendarList", "watch"])?;
-    append_query_pairs(&mut url, params);
+    http_query_append(&mut url, params)?;
 
     let request = gcal_request_json(http_auth, "POST", url, channel, None)?;
 

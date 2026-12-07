@@ -39,8 +39,7 @@ The suites under tests/ mirror the source tree, one file per resource plus the c
 | Suite               | What it covers                                                                                     |
 |---------------------|-----------------------------------------------------------------------------------------------------|
 | tests/common/mod.rs | The scripted-coroutine harness: canned responses in, request bytes and terminal value out            |
-| tests/send.rs       | The exchange: the authorized request, the error envelope, the redirect refusal, what is worth sending again |
-| tests/query.rs      | The query serializer: what reaches the URL and what deliberately does not                            |
+| tests/send.rs       | The exchange: the authorized request, the error envelope, the redirect refusal, what is worth sending again, a refused query parameter |
 | tests/paths.rs      | The request path: every id one encoded segment, an id naming no segment refused                      |
 | tests/acl.rs, calendar_list.rs, calendars.rs, channels.rs, colors.rs, events.rs, freebusy.rs, settings.rs | One file per resource: every method's request line, query parameters, body and parsed response, plus the validation each constructor applies and the wire spelling of every enum |
 | tests/client.rs     | The client trait pair over a scripted implementor, its error paths and the std client's `Debug`     |

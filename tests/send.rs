@@ -5,7 +5,7 @@
 
 mod common;
 
-use core::{future::Future, time::Duration};
+use core::{error::Error, future::Future, time::Duration};
 
 use common::*;
 use io_gcal::v3::{
@@ -18,7 +18,12 @@ use io_gcal::v3::{
         gcal_request_with, gcal_send, parse_api_error,
     },
 };
+use io_http::rfc3986::query::{
+    HttpQuerySerializeError, http_query_append, http_query_field_serialize,
+};
 use secrecy::SecretString;
+use serde::Serialize;
+use url::Url;
 
 #[test]
 fn targets_the_versioned_api_base() {
@@ -394,4 +399,44 @@ fn parses_error_bodies() {
     let (status, message) = parse_api_error(503, b"");
     assert_eq!(status, 503);
     assert_eq!(message, "unknown Calendar API error");
+}
+
+/// No parameter of the crate holds a value the serializer refuses, so
+/// the refusal is provoked on the lines every call taking parameters
+/// builds its URL with: a struct of them, then a single one.
+#[test]
+fn refuses_a_parameter_the_query_cannot_carry() {
+    #[derive(Serialize)]
+    struct Params {
+        pair: (u32, u32),
+    }
+
+    fn list_url(params: &Params) -> Result<Url, GcalSendError> {
+        let mut url = gcal_api_url(&["users", "me", "settings"])?;
+        http_query_append(&mut url, params)?;
+        Ok(url)
+    }
+
+    fn field_url(send_updates: &(u32, u32)) -> Result<Url, GcalSendError> {
+        let mut url = gcal_api_url(&["calendars", "primary", "events", "event-1"])?;
+        let send_updates = http_query_field_serialize("sendUpdates", send_updates)?;
+        url.query_pairs_mut().extend_pairs(send_updates);
+        Ok(url)
+    }
+
+    let cause = HttpQuerySerializeError::UnsupportedShape;
+
+    for ret in [list_url(&Params { pair: (1, 2) }), field_url(&(1, 2))] {
+        let err = ret.unwrap_err();
+
+        assert!(
+            matches!(&err, GcalSendError::InvalidRequest(_)),
+            "got: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!("Invalid Calendar request: {cause}")
+        );
+        assert!(err.source().is_none());
+    }
 }

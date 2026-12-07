@@ -3,13 +3,15 @@
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/instances>
 
 use io_free::{io::Io, vocab::Yields};
-use io_http::coroutine::HttpSend;
+use io_http::{
+    coroutine::HttpSend,
+    rfc3986::query::{http_query_append, http_query_is_false},
+};
 use log::{debug, trace};
 use secrecy::SecretString;
 use serde::Serialize;
 
 use crate::v3::{
-    query::{append_query_pairs, is_false},
     rest::events::GcalEvents,
     send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
@@ -39,7 +41,7 @@ pub struct GcalEventInstanceListParams<'a> {
     /// The page token from a previous instances response.
     pub page_token: Option<&'a str>,
     /// Whether to include the cancelled instances of the series.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "http_query_is_false")]
     pub show_deleted: bool,
 }
 
@@ -60,7 +62,7 @@ pub async fn gcal_event_instance_list<V: Yields<HttpSend>>(
     trace!("params: {params:?}");
 
     let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id, "instances"])?;
-    append_query_pairs(&mut url, params);
+    http_query_append(&mut url, params)?;
 
     let request = gcal_request(http_auth, "GET", url)?;
 

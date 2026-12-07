@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING**: Wrote every error by hand: the crate no longer depends on thiserror, and no error message repeats the message of the error it wraps, which `source()` alone returns, so a caller prints the whole cause by walking the source chain. `GcalSendError::Send`, `SerializeRequest`, `ParseResponse` and `ParseUrl` no longer print their cause; `GcalSendError::Api` and both `GcalClientError` variants stay transparent.
 - **BREAKING**: Changed `GcalApiError::is_retryable`, and `GcalSendError::is_retryable` with it, to key a 5xx on the request's method, which the new `GcalApiError::method` holds: a 5xx (500, 502, 503, 504) is worth sending again only to a safe method (GET, HEAD, OPTIONS, TRACE), since a write answered by one may have landed, while a rate limit stays worth it whatever the method. An error built by `GcalApiError::parse` carries no method and reads as a write.
 - Raised the minimum supported Rust version from 1.89 to 1.92, the family's single MSRV, the threshold io-imap's and io-smtp's async clients need.
+- **BREAKING**: Removed the `v3::query` module (`append_query_pairs`, `to_query_pairs`, `to_field_pairs`, `is_false`, `GcalQueryError`): the parameters serialize through io-http's `rfc3986::query` (`http_query_append`, `http_query_serialize`, `http_query_field_serialize`, `http_query_is_false`, `HttpQuerySerializeError`), which `client` turns on with io-http's `serde` feature. No URL changed.
+- Changed the coroutines taking query parameters (the listings and watches, `gcal_event_instance_list`, `gcal_event_import`, `gcal_event_insert`, `gcal_event_patch`, `gcal_event_update`, `gcal_event_delete`, `gcal_event_move` and `gcal_event_quick_add`) to fail with `GcalSendError::InvalidRequest` on parameters the query serializer refuses, where the request went out with no query. No parameter of the crate holds such a value today.
 
 ### Added
 
@@ -32,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `GcalClientStd::http`, the HTTP client underneath, and `GcalClientStd::default_alpn`, the ALPN list a Calendar TLS handshake offers (`["http/1.1"]`).
 - Added `v3::client::IO`, the vocabulary token every client method runs with.
 - Added `GcalClientError::http_send_error`, the `HttpSendError` an exchange failed with, found through the source chain, `None` for a request refused before any byte of it was sent.
+- Added `From<HttpQuerySerializeError> for GcalSendError`, giving `InvalidRequest`.
 
 ## [0.6.0] - 2026-11-21
 

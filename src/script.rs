@@ -8,7 +8,7 @@ use core::{future::Future, pin::pin};
 use alloc::{format, string::String, vec::Vec};
 
 use io_free::{
-    buffer::ReadBuffer,
+    buffer::ReadBufferNone,
     pump::{Pump, PumpState},
 };
 use io_http::{
@@ -64,7 +64,7 @@ impl<T> Run<T> {
 /// `RedirectDecide` reply only when it decides otherwise.
 pub(crate) fn script<F: Future>(coroutine: F, replies: Vec<HttpOutput<'static>>) -> Run<F::Output> {
     let coroutine = pin!(coroutine);
-    let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+    let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBufferNone::default());
     let mut replies = replies.into_iter().peekable();
     let mut asked = Vec::new();
 

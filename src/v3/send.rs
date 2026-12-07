@@ -51,6 +51,7 @@ use io_http::{
     coroutine::{HttpSend, HttpSendError, HttpSendParams, http_send},
     rfc3986::{
         path::{HttpUrlBuildError, http_url_build},
+        query::HttpQuerySerializeError,
         redact::HttpUrlLog,
     },
     rfc9110::{request::HttpRequest, response::HttpResponse, send::HttpRedirect},
@@ -144,6 +145,12 @@ impl From<HttpSendError> for GcalSendError {
 impl From<url::ParseError> for GcalSendError {
     fn from(err: url::ParseError) -> Self {
         Self::ParseUrl(err)
+    }
+}
+
+impl From<HttpQuerySerializeError> for GcalSendError {
+    fn from(err: HttpQuerySerializeError) -> Self {
+        Self::InvalidRequest(err.to_string())
     }
 }
 
