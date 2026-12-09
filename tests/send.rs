@@ -8,7 +8,7 @@ mod scripted;
 
 use core::{error::Error, future::Future, time::Duration};
 
-use io_free::net::NetProfile;
+use io_free::net::connect::NetProfile;
 use io_gcal::v3::{
     rest::{
         calendars::{delete::gcal_calendar_delete, get::gcal_calendar_get},

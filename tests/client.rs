@@ -1,142 +1,64 @@
-//! # Client surfaces
+//! # Commands
 //!
-//! The client trait pair: its methods run over a scripted implementor
-//! answering each request inside io-http's real layer with canned HTTP
-//! responses, or with canned replies of the scripted host, plus the error
-//! paths a real network can take, and the std client's redacting `Debug`.
+//! The commands of `GcalRun` and `GcalRunAsync` on test catalogues over a
+//! canned net module: what they write, the session lent from command to
+//! command, and how their errors read.
 
 mod scripted;
 
-use core::{future::Future, mem, pin::pin};
-
-use std::collections::VecDeque;
+use core::{
+    error::Error,
+    future::Future,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 
 use io_free::{
-    buffer::{HostBuffers, ReadBuffers},
-    io::Io,
-    net::{Handle, Net, NetError, NetOutput, NetRead, NetYield},
-    pump::{Pump, PumpState},
+    net::{NetError, connect::NetProfile},
+    run::Run,
 };
 use io_gcal::v3::{
-    client::{GcalClient, GcalClientAsync, error::GcalClientError},
+    client::{GcalRun, GcalRunAsync, GcalSession},
     rest::{
         acl::{GcalAccessRole, GcalAclRule, GcalAclScope, GcalAclScopeType},
         calendar_list::GcalCalendarListEntry,
-        calendars::GcalCalendar,
+        calendars::{GcalCalendar, clear::gcal_calendar_clear, get::gcal_calendar_get},
         channels::{GcalChannel, GcalChannelType},
-        events::{GcalEvent, GcalEventDateTime, GcalSendUpdates},
+        colors::get::gcal_colors_get,
+        events::{
+            GcalEvent, GcalEventDateTime, GcalSendUpdates, delete::gcal_event_delete,
+            list::gcal_event_list,
+        },
         freebusy::{GcalFreeBusyRequest, GcalFreeBusyRequestItem},
     },
-    send::{GcalSendError, gcal_api_url, gcal_request},
+    send::{GcalSendError, gcal_api_url, gcal_request, gcal_send},
 };
-use io_http::{
-    client::HttpClientError,
-    coroutine::{HttpOutput, HttpSendError},
-    layer::{HttpLayer, http_layer},
-    rfc9112::send::Http11SendError,
-};
-use secrecy::SecretString;
+use io_http::{coroutine::HttpSendError, rfc9112::send::Http11SendError};
 
 use crate::scripted::*;
 
-/// Client whose network replays canned HTTP responses: each read serves
-/// the next response whole, each run records the bytes it wrote as one
-/// request, so a test asserts on the requests the methods produced.
+/// A blocking catalogue whose net module serves canned responses, and
+/// the session its commands are lent.
 struct Scripted {
-    responses: VecDeque<Vec<u8>>,
-    requests: Vec<String>,
-    failing: bool,
-    http_auth: SecretString,
+    app: blocking::App<'static>,
+    session: GcalSession,
 }
 
-impl Scripted {
-    fn new(responses: impl IntoIterator<Item = Vec<u8>>) -> Self {
-        Self {
-            responses: responses.into_iter().collect(),
-            requests: Vec::new(),
-            failing: false,
-            http_auth: auth(),
-        }
-    }
-
-    /// A client whose network fails every read.
-    fn failing() -> Self {
-        Self {
-            failing: true,
-            ..Self::new([])
-        }
-    }
-}
-
-impl GcalClient for Scripted {
-    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, GcalClientError>
-    where
-        F: Future<Output = Result<T, E>>,
-        GcalClientError: From<E>,
-    {
-        let inner = pin!(coroutine);
-        let mut layer = HttpLayer::default();
-        layer.probe = false;
-        let outer = pin!(http_layer(Io::<Net>::new(), inner, &mut layer));
-        let mut buffers = ReadBuffers::new(64, 64 * 1024);
-        let mut pump = Pump::<Net, _, _>::new(outer, &mut buffers);
-        let mut written = Vec::new();
-
-        let output = loop {
-            let (request, mut answer) = match pump.resume() {
-                PumpState::Yielded { request, answer } => (request, answer),
-                PumpState::Complete(output) => break output,
-            };
-
-            match request {
-                NetYield::Connect(_) => answer.reply(NetOutput::Connect(Ok(Handle(0)))),
-                NetYield::TlsUpgrade(_) => answer.reply(NetOutput::TlsUpgrade(Ok(()))),
-                NetYield::Write((_, bytes)) => {
-                    written.extend_from_slice(&bytes);
-                    answer.reply(NetOutput::Write(Ok(())));
-                }
-                NetYield::Close(handle) => {
-                    answer.buffers().remove(handle);
-                    answer.reply(NetOutput::Close(Ok(())));
-                }
-                NetYield::Read(_) if self.failing => {
-                    answer.fail::<NetRead>(NetError::Eof);
-                }
-                NetYield::Read((handle, _)) => {
-                    let response = self.responses.pop_front().unwrap_or_default();
-                    let mut rest = response.as_slice();
-
-                    loop {
-                        let spare = answer.spare(handle).expect("read buffer full");
-                        let n = spare.len().min(rest.len());
-                        spare[..n].copy_from_slice(&rest[..n]);
-                        rest = &rest[n..];
-
-                        if rest.is_empty() {
-                            answer.filled(handle, n);
-                            break;
-                        }
-
-                        answer.buffers().filled(handle, n);
-                    }
-                }
-            }
-        };
-
-        self.requests
-            .push(String::from_utf8_lossy(&written).into_owned());
-
-        Ok(output?)
-    }
-
-    fn http_auth(&self) -> &SecretString {
-        &self.http_auth
-    }
-}
-
-/// Client whose network serves the given responses in order.
+/// A catalogue whose network serves the given responses in order.
 fn client(responses: Vec<Vec<u8>>) -> Scripted {
-    Scripted::new(responses)
+    let mut app = blocking::App::new(&());
+    app.modules.net.responses.extend(responses);
+
+    Scripted {
+        app,
+        session: session(),
+    }
+}
+
+fn session() -> GcalSession {
+    let mut session = GcalSession::new(auth());
+    session.layer.probe = false;
+    session
 }
 
 /// A channel good enough for the watch methods to accept.
@@ -149,10 +71,23 @@ fn channel() -> GcalChannel {
     }
 }
 
-/// The requests the client wrote, one after the other.
+/// The requests the catalogue wrote, one after the other.
 fn written(client: &mut Scripted) -> String {
-    client.requests.concat()
+    String::from_utf8_lossy(&client.app.modules.net.written).into_owned()
 }
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return output;
+        }
+    }
+}
+
+fn assert_send<T: Send>(_: T) {}
 
 #[test]
 fn walks_the_calendar_list() {
@@ -162,12 +97,14 @@ fn walks_the_calendar_list() {
     ]);
 
     let listed = client
-        .calendar_list_entry_list(&Default::default())
+        .app
+        .gcal_calendar_list_entry_list(&mut client.session, &Default::default())
         .expect("calendar list list");
     assert_eq!(listed.items.len(), 1);
 
     let entry = client
-        .calendar_list_entry_get("primary")
+        .app
+        .gcal_calendar_list_entry_get(&mut client.session, "primary")
         .expect("calendar list entry get");
     assert_eq!(entry.summary.as_deref(), Some("Jane"));
 
@@ -199,16 +136,30 @@ fn walks_a_calendar_lifecycle() {
         ..Default::default()
     };
 
-    client.calendar_insert(&created).expect("calendar insert");
-    client.calendar_get("cal-1").expect("calendar get");
     client
-        .calendar_update("cal-1", &created)
+        .app
+        .gcal_calendar_insert(&mut client.session, &created)
+        .expect("calendar insert");
+    client
+        .app
+        .gcal_calendar_get(&mut client.session, "cal-1")
+        .expect("calendar get");
+    client
+        .app
+        .gcal_calendar_update(&mut client.session, "cal-1", &created)
         .expect("calendar update");
     client
-        .calendar_patch("cal-1", &created)
+        .app
+        .gcal_calendar_patch(&mut client.session, "cal-1", &created)
         .expect("calendar patch");
-    client.calendar_clear("cal-1").expect("calendar clear");
-    client.calendar_delete("cal-1").expect("calendar delete");
+    client
+        .app
+        .gcal_calendar_clear(&mut client.session, "cal-1")
+        .expect("calendar clear");
+    client
+        .app
+        .gcal_calendar_delete(&mut client.session, "cal-1")
+        .expect("calendar delete");
 
     let requests = written(&mut client);
     assert!(requests.contains("POST /calendar/v3/calendars HTTP/1.1"));
@@ -247,32 +198,59 @@ fn walks_an_event_lifecycle() {
     };
 
     client
-        .event_insert("primary", &event_body, &Default::default())
+        .app
+        .gcal_event_insert(
+            &mut client.session,
+            "primary",
+            &event_body,
+            &Default::default(),
+        )
         .expect("event insert");
     client
-        .event_get("primary", "ev1", None, None)
+        .app
+        .gcal_event_get(&mut client.session, "primary", "ev1", None, None)
         .expect("event get");
     client
-        .event_patch("primary", "ev1", &event_body, &Default::default(), None)
+        .app
+        .gcal_event_patch(
+            &mut client.session,
+            "primary",
+            "ev1",
+            &event_body,
+            &Default::default(),
+            None,
+        )
         .expect("event patch");
     client
-        .event_list("primary", &Default::default())
+        .app
+        .gcal_event_list(&mut client.session, "primary", &Default::default())
         .expect("events list");
     client
-        .event_instance_list("primary", "ev1", &Default::default())
+        .app
+        .gcal_event_instance_list(&mut client.session, "primary", "ev1", &Default::default())
         .expect("event instances");
     client
-        .event_move("primary", "ev1", "other@example.org", None)
+        .app
+        .gcal_event_move(
+            &mut client.session,
+            "primary",
+            "ev1",
+            "other@example.org",
+            None,
+        )
         .expect("event move");
     client
-        .event_quick_add(
+        .app
+        .gcal_event_quick_add(
+            &mut client.session,
             "primary",
             "Lunch tomorrow 12pm",
             Some(GcalSendUpdates::None),
         )
         .expect("event quick add");
     client
-        .event_delete("primary", "ev1", None, None)
+        .app
+        .gcal_event_delete(&mut client.session, "primary", "ev1", None, None)
         .expect("event delete");
 
     let requests = written(&mut client);
@@ -295,10 +273,19 @@ fn reads_the_account_wide_resources() {
         json_response("200 OK", r#"{"calendars":{"primary":{"busy":[]}}}"#),
     ]);
 
-    assert_eq!(client.colors_get().expect("colors get").event.len(), 1);
     assert_eq!(
         client
-            .setting_list(&Default::default())
+            .app
+            .gcal_colors_get(&mut client.session)
+            .expect("colors get")
+            .event
+            .len(),
+        1
+    );
+    assert_eq!(
+        client
+            .app
+            .gcal_setting_list(&mut client.session, &Default::default())
             .expect("settings list")
             .items
             .len(),
@@ -306,7 +293,8 @@ fn reads_the_account_wide_resources() {
     );
     assert_eq!(
         client
-            .setting_get("timezone")
+            .app
+            .gcal_setting_get(&mut client.session, "timezone")
             .expect("setting get")
             .value
             .as_deref(),
@@ -323,7 +311,8 @@ fn reads_the_account_wide_resources() {
     };
     assert!(
         client
-            .free_busy_query(&request)
+            .app
+            .gcal_free_busy_query(&mut client.session, &request)
             .expect("free/busy query")
             .calendars
             .contains_key("primary")
@@ -345,11 +334,20 @@ fn opens_and_closes_a_notification_channel() {
     };
 
     let opened = client
-        .event_watch("primary", &channel, &Default::default())
+        .app
+        .gcal_event_watch(
+            &mut client.session,
+            "primary",
+            &channel,
+            &Default::default(),
+        )
         .expect("events watch");
     assert_eq!(opened.resource_id.as_deref(), Some("res-1"));
 
-    client.channel_stop(&opened).expect("channel stop");
+    client
+        .app
+        .gcal_channel_stop(&mut client.session, &opened)
+        .expect("channel stop");
 
     let requests = written(&mut client);
     assert!(requests.contains("POST /calendar/v3/calendars/primary/events/watch HTTP/1.1"));
@@ -368,15 +366,18 @@ fn manages_the_sharing_of_a_calendar() {
     ]);
 
     let listed = client
-        .acl_rule_list("primary", &Default::default())
+        .app
+        .gcal_acl_rule_list(&mut client.session, "primary", &Default::default())
         .expect("acl list");
     assert_eq!(listed.items.len(), 1);
 
     client
-        .acl_rule_get("primary", "user:jane@example.org")
+        .app
+        .gcal_acl_rule_get(&mut client.session, "primary", "user:jane@example.org")
         .expect("acl rule get");
     client
-        .acl_rule_delete("primary", "user:jane@example.org")
+        .app
+        .gcal_acl_rule_delete(&mut client.session, "primary", "user:jane@example.org")
         .expect("acl rule delete");
 
     let requests = written(&mut client);
@@ -402,19 +403,24 @@ fn writes_the_calendar_list() {
     };
 
     client
-        .calendar_list_entry_insert(&entry, Some(true))
+        .app
+        .gcal_calendar_list_entry_insert(&mut client.session, &entry, Some(true))
         .expect("calendar list entry insert");
     client
-        .calendar_list_entry_update("cal-1", &entry, None)
+        .app
+        .gcal_calendar_list_entry_update(&mut client.session, "cal-1", &entry, None)
         .expect("calendar list entry update");
     client
-        .calendar_list_entry_patch("cal-1", &entry, Some(false))
+        .app
+        .gcal_calendar_list_entry_patch(&mut client.session, "cal-1", &entry, Some(false))
         .expect("calendar list entry patch");
     client
-        .calendar_list_entry_delete("cal-1")
+        .app
+        .gcal_calendar_list_entry_delete(&mut client.session, "cal-1")
         .expect("calendar list entry delete");
     client
-        .calendar_list_entry_watch(&channel(), &Default::default())
+        .app
+        .gcal_calendar_list_entry_watch(&mut client.session, &channel(), &Default::default())
         .expect("calendar list watch");
 
     let requests = written(&mut client);
@@ -447,16 +453,25 @@ fn writes_the_sharing_of_a_calendar() {
     };
 
     client
-        .acl_rule_insert("primary", &rule, Some(false))
+        .app
+        .gcal_acl_rule_insert(&mut client.session, "primary", &rule, Some(false))
         .expect("acl rule insert");
     client
-        .acl_rule_update("primary", "default", &rule, None)
+        .app
+        .gcal_acl_rule_update(&mut client.session, "primary", "default", &rule, None)
         .expect("acl rule update");
     client
-        .acl_rule_patch("primary", "default", &rule, Some(true))
+        .app
+        .gcal_acl_rule_patch(&mut client.session, "primary", "default", &rule, Some(true))
         .expect("acl rule patch");
     client
-        .acl_rule_watch("primary", &channel(), &Default::default())
+        .app
+        .gcal_acl_rule_watch(
+            &mut client.session,
+            "primary",
+            &channel(),
+            &Default::default(),
+        )
         .expect("acl watch");
 
     let requests = written(&mut client);
@@ -493,16 +508,27 @@ fn covers_the_remaining_verbs() {
     };
 
     client
-        .event_update("primary", "ev1", &event, &Default::default(), None)
+        .app
+        .gcal_event_update(
+            &mut client.session,
+            "primary",
+            "ev1",
+            &event,
+            &Default::default(),
+            None,
+        )
         .expect("event update");
     client
-        .event_import("primary", &event, &Default::default())
+        .app
+        .gcal_event_import(&mut client.session, "primary", &event, &Default::default())
         .expect("event import");
     client
-        .setting_watch(&channel(), &Default::default())
+        .app
+        .gcal_setting_watch(&mut client.session, &channel(), &Default::default())
         .expect("settings watch");
     client
-        .calendar_transfer_ownership("cal-1", "new@example.org", true)
+        .app
+        .gcal_calendar_transfer_ownership(&mut client.session, "cal-1", "new@example.org", true)
         .expect("calendar transfer ownership");
 
     let requests = written(&mut client);
@@ -521,14 +547,11 @@ fn surfaces_an_api_error() {
     let body = r#"{"error":{"code":404,"message":"Not Found"}}"#;
     let mut client = client(vec![json_response("404 Not Found", body)]);
 
-    let Err(err) = client.calendar_get("missing") else {
+    let Err(err) = client.app.gcal_calendar_get(&mut client.session, "missing") else {
         panic!("expected an API error");
     };
 
-    assert!(
-        matches!(&err, GcalClientError::Send(send) if send.status() == Some(404)),
-        "got: {err}"
-    );
+    assert!(err.status() == Some(404), "got: {err}");
     assert!(err.http_send_error().is_none(), "got: {err:?}");
 }
 
@@ -536,9 +559,10 @@ fn surfaces_an_api_error() {
 /// a caller tells from a refusal of the API.
 #[test]
 fn surfaces_a_stream_failure() {
-    let mut client = Scripted::failing();
+    let mut client = client(vec![]);
+    client.app.modules.net.failing = true;
 
-    let Err(err) = client.colors_get() else {
+    let Err(err) = client.app.gcal_colors_get(&mut client.session) else {
         panic!("expected a network error");
     };
 
@@ -548,313 +572,174 @@ fn surfaces_a_stream_failure() {
     );
 }
 
-#[cfg(feature = "std")]
+/// Commands lent one session share its connection, each writing the
+/// session's credential.
 #[test]
-fn keeps_the_token_out_of_its_debug_output() {
-    use io_gcal::v3::client::std::GcalClientStd;
+fn commands_lent_one_session_share_its_connection() {
+    let mut client = client(vec![
+        json_response("200 OK", r#"{"id":"cal-1"}"#),
+        json_response("200 OK", r#"{"id":"cal-2"}"#),
+    ]);
 
-    let client = GcalClientStd::new(auth(), Default::default());
-    let debug = format!("{client:?}");
+    client
+        .app
+        .gcal_calendar_get(&mut client.session, "cal-1")
+        .unwrap();
+    client
+        .app
+        .gcal_calendar_get(&mut client.session, "cal-2")
+        .unwrap();
 
-    assert!(debug.contains("GcalClientStd"), "got: {debug}");
-    assert!(!debug.contains("fake-token"), "got: {debug}");
-}
+    assert_eq!(client.app.modules.net.connects.len(), 1);
 
-/// Client of the std tests: no proxy, so the environment cannot divert
-/// a loopback connection.
-#[cfg(feature = "std")]
-fn std_client() -> io_gcal::v3::client::std::GcalClientStd {
-    use io_gcal::v3::client::{connect::GcalClientOptions, std::GcalClientStd};
-    use pimalaya_stream::proxy::Proxy;
+    let requests = split_requests(&client.app.modules.net.written);
+    assert_eq!(requests.len(), 2);
 
-    let opts = GcalClientOptions {
-        proxy: Proxy::None,
-        ..Default::default()
-    };
-
-    GcalClientStd::new(auth(), opts)
-}
-
-/// The std client runs a coroutine over a real connection: `raw` takes
-/// any URL, so a loopback server sees the request line and the
-/// credential, and its answer comes back parsed.
-#[cfg(feature = "std")]
-#[test]
-fn std_client_runs_raw_over_loopback() {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        thread,
-    };
-
-    use io_gcal::v3::send::gcal_request;
-    use url::Url;
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-
-    let server = thread::spawn(move || {
-        let (mut sock, _) = listener.accept().unwrap();
-        let mut req = Vec::new();
-        let mut buf = [0u8; 4096];
-
-        while !req.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = sock.read(&mut buf).unwrap();
-            assert!(n > 0, "connection closed mid-request");
-            req.extend_from_slice(&buf[..n]);
-        }
-
-        let body = r#"{"items":[]}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
+    for request in requests {
+        assert!(
+            request.contains("Authorization: Bearer fake-token\r\n"),
+            "{request}"
         );
-        sock.write_all(reply.as_bytes()).unwrap();
-        String::from_utf8_lossy(&req).into_owned()
+    }
+}
+
+/// Every request connects with the session's profile, whatever profile
+/// its coroutine asked.
+#[test]
+fn a_command_connects_with_the_session_profile() {
+    let mut client = client(vec![json_response("200 OK", r#"{"kind":"x"}"#)]);
+    client.session.profile = NetProfile(3);
+
+    client.app.gcal_colors_get(&mut client.session).unwrap();
+
+    let [connect] = client.app.modules.net.connects.try_into().unwrap();
+    assert_eq!(connect.profile, NetProfile(3));
+}
+
+#[test]
+fn a_refused_argument_opens_nothing() {
+    let mut client = client(vec![]);
+
+    let err = client
+        .app
+        .gcal_calendar_get(&mut client.session, "..")
+        .unwrap_err();
+
+    assert!(matches!(err, GcalSendError::InvalidRequest(_)), "{err:?}");
+    assert!(client.app.modules.net.connects.is_empty());
+}
+
+/// A request no command covers runs through the session, its
+/// credential the one the caller put in it.
+#[test]
+fn a_raw_request_runs_through_the_session() {
+    let mut client = client(vec![json_response("200 OK", r#"{"items":[]}"#)]);
+    let url = gcal_api_url(&["users", "me", "calendarList"]).unwrap();
+
+    let Scripted { app, session } = &mut client;
+    let calendars = app.run(|io| {
+        session.run(io, async move |http, auth| {
+            let request = gcal_request(auth, "GET", url)?;
+            gcal_send::<_, serde_json::Value>(http, request).await
+        })
     });
 
-    let mut client = std_client();
-    let url = format!("http://127.0.0.1:{port}/calendar/v3/users/me/calendarList");
-    let url = Url::parse(&url).unwrap();
-    let request = gcal_request(client.http_auth(), "GET", url).unwrap();
-    let out: serde_json::Value = client.raw(request).unwrap();
+    assert_eq!(calendars.unwrap(), serde_json::json!({ "items": [] }));
 
-    assert_eq!(out, serde_json::json!({"items": []}));
-
-    let req = server.join().unwrap();
-
-    assert!(
-        req.starts_with("GET /calendar/v3/users/me/calendarList HTTP/1.1\r\n"),
-        "got: {req}"
-    );
-    assert!(
-        req.contains("Authorization: Bearer fake-token\r\n"),
-        "got: {req}"
-    );
+    let requests = written(&mut client);
+    let head = "GET /calendar/v3/users/me/calendarList HTTP/1.1\r\n";
+    assert!(requests.starts_with(head), "{requests}");
 }
 
-/// A port nobody listens on fails the std client before any byte of the
-/// request is written: a connect error, never a network one.
-#[cfg(feature = "std")]
 #[test]
-fn std_client_connect_failure_is_a_send_error() {
-    use std::net::TcpListener;
+fn a_command_runs_on_an_async_catalogue() {
+    let mut app = futures::App::new(&());
+    app.modules
+        .net
+        .responses
+        .push_back(json_response("200 OK", r#"{"id":"ev1"}"#));
+    let mut session = session();
 
-    use io_gcal::v3::send::gcal_request;
-    use url::Url;
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-
-    let mut client = std_client();
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/x")).unwrap();
-    let request = gcal_request(client.http_auth(), "GET", url).unwrap();
-    let err = client.raw::<serde_json::Value>(request).unwrap_err();
-
-    assert!(
-        matches!(err.http_send_error(), Some(HttpSendError::Connect(_))),
-        "got: {err:?}"
-    );
-}
-
-/// A client answering each request with the next canned reply, and
-/// keeping the request lines it was asked.
-struct Canned {
-    replies: Vec<HttpOutput<'static>>,
-    lines: Vec<String>,
-    http_auth: SecretString,
-}
-
-impl Canned {
-    fn new(replies: Vec<HttpOutput<'static>>) -> Self {
-        Self {
-            replies,
-            lines: Vec::new(),
-            http_auth: SecretString::from("Bearer fake-token"),
-        }
-    }
-}
-
-impl GcalClient for Canned {
-    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, GcalClientError>
-    where
-        F: Future<Output = Result<T, E>>,
-        GcalClientError: From<E>,
-    {
-        let run = script(coroutine, mem::take(&mut self.replies));
-
-        for request in run.requests() {
-            self.lines
-                .extend(wire(request).lines().next().map(str::to_owned));
-        }
-
-        Ok(run.output?)
-    }
-
-    fn http_auth(&self) -> &SecretString {
-        &self.http_auth
-    }
-}
-
-/// A method runs its coroutine over the implementor, with the
-/// credential of the client.
-#[test]
-fn a_method_runs_over_the_implementor() {
-    let mut client = Canned::new(vec![ok(br#"{"id":"ev1"}"#)]);
-    let event = client.event_get("primary", "ev1", None, None).unwrap();
+    let event = app.gcal_event_get(&mut session, "primary", "ev1", None, None);
+    let event = block_on(event).unwrap();
 
     assert_eq!(event.id.as_deref(), Some("ev1"));
-    assert_eq!(
-        client.lines,
-        ["GET /calendar/v3/calendars/primary/events/ev1 HTTP/1.1"]
-    );
 }
 
-/// An async client whose transport is never reached.
-struct Detached {
-    http_auth: SecretString,
-}
-
-impl GcalClientAsync for Detached {
-    async fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, GcalClientError>
-    where
-        F: Future<Output = Result<T, E>> + Send,
-        T: Send,
-        E: Send,
-        GcalClientError: From<E>,
-    {
-        drop(coroutine);
-        let err = GcalSendError::InvalidRequest("detached".into());
-        Err(GcalClientError::Send(err))
-    }
-
-    fn http_auth(&self) -> &SecretString {
-        &self.http_auth
-    }
-}
-
-fn assert_send<T: Send>(_: T) {}
-
-/// The futures of the async twin move onto a spawned task.
+/// The futures of the async commands move onto a spawned task.
 #[test]
-fn async_methods_are_send() {
-    let mut client = Detached {
-        http_auth: SecretString::from("Bearer fake-token"),
-    };
+fn async_commands_are_send() {
+    let mut app = futures::App::new(&());
+    let mut session = session();
 
-    assert_send(client.calendar_list_entry_list(&Default::default()));
-    assert_send(client.event_list("primary", &Default::default()));
-    assert_send(client.event_patch(
+    assert_send(app.gcal_calendar_list_entry_list(&mut session, &Default::default()));
+    assert_send(app.gcal_event_list(&mut session, "primary", &Default::default()));
+    assert_send(app.gcal_event_patch(
+        &mut session,
         "primary",
         "ev1",
         &Default::default(),
         &Default::default(),
         Some("\"e\""),
     ));
-    assert_send(client.event_watch("primary", &Default::default(), &Default::default()));
-    assert_send(client.free_busy_query(&Default::default()));
-    assert_send(
-        client.raw::<serde_json::Value>(
-            gcal_request(
-                &SecretString::from("Bearer t"),
-                "GET",
-                gcal_api_url(&["colors"]).unwrap(),
-            )
-            .unwrap(),
-        ),
-    );
+    assert_send(app.gcal_event_watch(
+        &mut session,
+        "primary",
+        &Default::default(),
+        &Default::default(),
+    ));
+    assert_send(app.gcal_free_busy_query(&mut session, &Default::default()));
 }
 
-/// The same network failure reads the same whatever the method, and a
+/// The `Debug` of a session shows no credential.
+#[test]
+fn session_debug_hides_its_credential() {
+    let debug = format!("{:?}", session());
+
+    assert!(debug.contains("GcalSession"), "got: {debug}");
+    assert!(!debug.contains("fake-token"), "got: {debug}");
+}
+
+/// The same network failure reads the same whatever the coroutine, and a
 /// failure of the Calendar API's own reads as none.
 #[test]
 fn http_send_error_tells_the_network_from_a_refusal() {
+    let auth = auth();
+
     let connect = fail(HttpSendError::Connect(NetError::TimedOut));
-    let mut client = Canned::new(vec![connect]);
-    let err = client.event_list("primary", &Default::default());
-    let err = err.unwrap_err();
+    let params = Default::default();
+    let list = gcal_event_list(IO, &auth, "primary", &params);
+    let err = script(list, vec![connect]).output.unwrap_err();
     assert!(
         matches!(err.http_send_error(), Some(HttpSendError::Connect(_))),
         "{err:?}"
     );
 
     let lost = fail(HttpSendError::Net(NetError::Eof));
-    let mut client = Canned::new(vec![lost]);
-    let err = client
-        .event_delete("primary", "ev1", None, None)
-        .unwrap_err();
+    let delete = gcal_event_delete(IO, &auth, "primary", "ev1", None, None);
+    let err = script(delete, vec![lost]).output.unwrap_err();
     assert!(
         matches!(err.http_send_error(), Some(HttpSendError::Net(_))),
         "{err:?}"
     );
 
     let cut = fail(HttpSendError::Send(Http11SendError::Eof));
-    let mut client = Canned::new(vec![cut]);
-    let err = client.calendar_clear("primary").unwrap_err();
+    let clear = gcal_calendar_clear(IO, &auth, "primary");
+    let err = script(clear, vec![cut]).output.unwrap_err();
     assert!(
         matches!(err.http_send_error(), Some(HttpSendError::Send(_))),
         "{err:?}"
     );
 
     let refused = fail(HttpSendError::UrlMissingHost);
-    let mut client = Canned::new(vec![refused]);
-    let err = client.calendar_get("primary").unwrap_err();
+    let get = gcal_calendar_get(IO, &auth, "primary");
+    let err = script(get, vec![refused]).output.unwrap_err();
     assert!(err.http_send_error().is_none(), "{err:?}");
 
-    let mut client = Canned::new(vec![send(403, b"")]);
-    let err = client.colors_get().unwrap_err();
+    let colors = gcal_colors_get(IO, &auth);
+    let err = script(colors, vec![send(403, b"")]).output.unwrap_err();
     assert!(err.http_send_error().is_none(), "{err:?}");
-    assert!(
-        matches!(&err, GcalClientError::Send(err) if err.status() == Some(403)),
-        "{err:?}"
-    );
-
-    let transport = HttpClientError::Send(HttpSendError::Net(NetError::Interrupted));
-    let err = GcalClientError::Transport(Box::new(transport));
-    assert!(matches!(
-        err.http_send_error(),
-        Some(HttpSendError::Net(NetError::Interrupted))
-    ));
-}
-
-/// The passthrough sends the request as it is, its credential the one
-/// the caller put in it.
-#[test]
-fn raw_sends_the_request_as_it_is() {
-    let mut client = Canned::new(vec![ok(br#"{"items":[]}"#)]);
-    let url = gcal_api_url(&["users", "me", "calendarList"]).unwrap();
-    let request = gcal_request(client.http_auth(), "GET", url).unwrap();
-    let calendars: serde_json::Value = client.raw(request).unwrap();
-
-    assert_eq!(calendars, serde_json::json!({ "items": [] }));
-    assert_eq!(
-        client.lines,
-        ["GET /calendar/v3/users/me/calendarList HTTP/1.1"]
-    );
-}
-
-/// The std client offers `http/1.1` through ALPN unless the options
-/// name protocols of their own, which replace it, and reads at 60 s
-/// by default.
-#[cfg(feature = "std")]
-#[test]
-fn std_client_offers_http11_unless_the_options_name_protocols() {
-    use core::time::Duration;
-
-    use io_gcal::v3::client::{connect::GcalClientOptions, std::GcalClientStd};
-
-    let auth = SecretString::from("Bearer t");
-    let mut client = GcalClientStd::new(auth.clone(), Default::default());
-    assert_eq!(client.http().layer().alpn, ["http/1.1"]);
-    assert_eq!(client.http().read_timeout, Some(Duration::from_secs(60)));
-
-    let mut opts = GcalClientOptions::default();
-    opts.tls.rustls.alpn = vec!["h2".to_string()];
-    opts.read_timeout = None;
-    let mut client = GcalClientStd::new(auth, opts);
-    assert_eq!(client.http().layer().alpn, ["h2"]);
-    assert_eq!(client.http().read_timeout, None);
+    assert_eq!(err.status(), Some(403), "{err:?}");
 }
 
 /// Each message of an error's chain says its own level only: none
@@ -862,8 +747,6 @@ fn std_client_offers_http11_unless_the_options_name_protocols() {
 /// by walking `source()`.
 #[test]
 fn no_error_message_repeats_its_source() {
-    use core::error::Error;
-
     let json = || serde_json::from_str::<u8>("x").unwrap_err();
     let lost = || HttpSendError::Connect(NetError::Eof);
     let url = || url::Url::parse("no scheme").unwrap_err();
@@ -873,10 +756,6 @@ fn no_error_message_repeats_its_source() {
         Box::new(GcalSendError::SerializeRequest(json())),
         Box::new(GcalSendError::ParseResponse(json())),
         Box::new(GcalSendError::ParseUrl(url())),
-        Box::new(GcalClientError::from(GcalSendError::Send(lost()))),
-        Box::new(GcalClientError::Transport(Box::new(HttpClientError::Send(
-            lost(),
-        )))),
     ];
 
     for err in errors {

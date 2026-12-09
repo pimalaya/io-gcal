@@ -17,7 +17,7 @@ src/ SHALL keep only the unit tests of private items (the stash prefixes and chu
 - THEN it lives in tests/send.rs, on the scripted host, not in src/v3/send.rs
 
 ### Requirement: The scripted hosts
-tests/scripted/mod.rs SHALL hold the hosts the offline suites share, with no network: `script` answers each request a coroutine asks over io-http's `Http` with the next canned reply, of the same kind, keeps the requests, and fails when a reply is left unasked; `exchange` and `layered` run a coroutine inside io-http's real layer over canned bytes and give the request as written on the wire; `refused` gives the output of a coroutine failing before it asks anything.
+tests/scripted/mod.rs SHALL hold the hosts the offline suites share, with no network: `script` answers each request a coroutine asks over io-http's `Http` with the next canned reply, of the same kind, keeps the requests, and fails when a reply is left unasked; the test catalogues `blocking` (`app!`) and `futures` (`app_async!`) over the canned net module of tests/scripted/net.rs, which keeps every write and connection and hands each read the next canned response; `exchange` and `layered` run a coroutine inside io-http's real layer on the blocking catalogue over canned bytes and give the request as written on the wire; `refused` gives the output of a coroutine failing before it asks anything. The commands run on those catalogues; the live suite (tests/google.rs, ignored by default) runs them on an `app!` catalogue over io-free-hosts' `net::std`, `env::std` and `time::std`, minting its token through io-oauth's `Oauth20Run`.
 
 #### Scenario: A reply left unasked
 - GIVEN a script of two replies

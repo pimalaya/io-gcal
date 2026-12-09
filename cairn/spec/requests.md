@@ -84,7 +84,7 @@ The exchange SHALL log the request URL through io-http's `HttpUrlLog`: its useri
 No coroutine SHALL log the event, the calendar, the ACL rule, the calendar list entry, the channel or the free/busy query it sends, at any level. The event, calendar, rule, entry or channel the server returns SHALL be traced with the parsed response at completion (`trace!("out: ...")`).
 
 ### Requirement: An error message says its own level once
-Every error SHALL be written by hand, with its own `Display` and `Error`, and no derive crate. A `Display` SHALL never print the error it wraps, which `source()` alone returns, so that a chain walked through `source()` says each level once; a variant holding only a cause opaque to the caller (the reason of `GcalSendError::InvalidRequest`) MAY print it. A transparent variant (`GcalSendError::Api`, both variants of `GcalClientError`) SHALL show its inner error's message and hand on its inner error's source.
+Every error SHALL be written by hand, with its own `Display` and `Error`, and no derive crate. A `Display` SHALL never print the error it wraps, which `source()` alone returns, so that a chain walked through `source()` says each level once; a variant holding only a cause opaque to the caller (the reason of `GcalSendError::InvalidRequest`) MAY print it. A transparent variant (`GcalSendError::Api`) SHALL show its inner error's message and hand on its inner error's source.
 
 #### Scenario: A connection that could not open
 - GIVEN `GcalSendError::Send` holding io-http's `HttpSendError::Connect`

@@ -65,8 +65,6 @@
 //! only applies to a primary calendar and refuses the service account's
 //! own (403), leaving a human's whole agenda as the only target.
 
-#![cfg(feature = "std")]
-
 use core::fmt::Debug;
 
 use std::{
@@ -77,8 +75,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use io_free_hosts::net::view::NetView;
 use io_gcal::v3::{
-    client::{GcalClient, connect::GcalClientOptions, error::GcalClientError, std::GcalClientStd},
+    client::{GcalRun, GcalSession},
     rest::{
         acl::{GcalAccessRole, GcalAclRule, GcalAclScope, GcalAclScopeType},
         calendar_list::GcalCalendarListEntry,
@@ -90,18 +89,24 @@ use io_gcal::v3::{
         },
         freebusy::{GcalFreeBusyRequest, GcalFreeBusyRequestItem},
     },
+    send::GcalSendError,
 };
 use io_oauth::{
-    client::{Oauth20Client, Oauth20ClientStd},
+    client::{Oauth20Run, Oauth20Session},
     rfc7523::{
         assertion::{Oauth20JwtBearerClaims, Oauth20JwtBearerKey},
         auth_grant::Oauth20JwtBearerGrantRequestParams,
     },
 };
-use pimalaya_stream::net::NetHost;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use url::Url;
+
+io_free::app! {
+    net: io_free_hosts::net::std;
+    env: io_free_hosts::env::std;
+    time: io_free_hosts::time::std;
+}
 
 /// The scope the service account asks for itself: the whole API.
 const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
@@ -118,6 +123,17 @@ const DELEGATED_SCOPES: &[&str] = &[
 /// The Pimalaya Workspace user the service account acts as when
 /// `GCAL_SERVICE_ACCOUNT_SUBJECT` names none.
 const DEFAULT_SUBJECT: &str = "google@pimalaya.org";
+
+/// How long a socket operation waits for Google: a server gone silent
+/// fails the request rather than blocking the run.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A catalogue over the std net module, and the session its commands
+/// are lent.
+struct Live {
+    app: App<'static>,
+    session: GcalSession,
+}
 
 /// Read-only pass as the service account.
 #[test]
@@ -182,14 +198,22 @@ fn insert_keeps_ical_uid() {
                 }],
                 ..Default::default()
             };
-            let inserted = retry("event insert", || client.event_insert(&id, &event, &notify));
+            let inserted = retry("event insert", || {
+                client
+                    .app
+                    .gcal_event_insert(&mut client.session, &id, &event, &notify)
+            });
             let event_id = inserted
                 .id
                 .clone()
                 .expect("the inserted event carries an id");
             assert_eq!(inserted.ical_uid.as_deref(), Some(uid.as_str()));
 
-            let fetched = retry("event get", || client.event_get(&id, &event_id, None, None));
+            let fetched = retry("event get", || {
+                client
+                    .app
+                    .gcal_event_get(&mut client.session, &id, &event_id, None, None)
+            });
             assert_eq!(fetched.ical_uid.as_deref(), Some(uid.as_str()));
             assert_eq!(fetched.attendees.len(), 1);
 
@@ -197,7 +221,11 @@ fn insert_keeps_ical_uid() {
                 ical_uid: Some(&uid),
                 ..Default::default()
             };
-            let listed = retry("events list", || client.event_list(&id, &params));
+            let listed = retry("events list", || {
+                client
+                    .app
+                    .gcal_event_list(&mut client.session, &id, &params)
+            });
             let ids: Vec<_> = listed
                 .items
                 .iter()
@@ -206,11 +234,17 @@ fn insert_keeps_ical_uid() {
             assert_eq!(ids, [event_id.as_str()], "the listing by iCalUID finds it");
 
             retry("event delete", || {
-                client.event_delete(&id, &event_id, Some(GcalSendUpdates::All), None)
+                client.app.gcal_event_delete(
+                    &mut client.session,
+                    &id,
+                    &event_id,
+                    Some(GcalSendUpdates::All),
+                    None,
+                )
             });
         },
         |client| {
-            if let Err(err) = client.calendar_delete(&id) {
+            if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &id) {
                 report_leftover("calendar", &id, &err);
             }
         },
@@ -251,7 +285,9 @@ fn subscription() {
                 ..Default::default()
             };
             retry("acl rule insert", || {
-                owner.acl_rule_insert(&id, &rule, Some(false))
+                owner
+                    .app
+                    .gcal_acl_rule_insert(&mut owner.session, &id, &rule, Some(false))
             });
 
             let event = GcalEvent {
@@ -261,14 +297,20 @@ fn subscription() {
                 ..Default::default()
             };
             let event = retry("event insert", || {
-                owner.event_insert(&id, &event, &Default::default())
+                owner
+                    .app
+                    .gcal_event_insert(&mut owner.session, &id, &event, &Default::default())
             });
 
-            let shared = retry("shared calendar get", || reader.calendar_get(&id));
+            let shared = retry("shared calendar get", || {
+                reader.app.gcal_calendar_get(&mut reader.session, &id)
+            });
             assert_eq!(shared.summary.as_deref(), Some(summary.as_str()));
 
             let listed = retry("shared events list", || {
-                reader.event_list(&id, &Default::default())
+                reader
+                    .app
+                    .gcal_event_list(&mut reader.session, &id, &Default::default())
             });
             let ids: Vec<_> = listed.items.iter().map(|e| e.id.as_deref()).collect();
             assert_eq!(ids, [event.id.as_deref()], "the share shows the event");
@@ -276,7 +318,7 @@ fn subscription() {
             calendar_list(owner, &id);
         },
         |owner| {
-            if let Err(err) = owner.calendar_delete(&id) {
+            if let Err(err) = owner.app.gcal_calendar_delete(&mut owner.session, &id) {
                 report_leftover("calendar", &id, &err);
             }
         },
@@ -305,14 +347,23 @@ fn ical() {
             let document = ical_document(&uid, "io-gcal ical", true);
             let written = GcalEvent::from_ical(document.as_bytes()).expect("the document projects");
             let imported = retry("event import", || {
-                client.event_import(&id, &written, &Default::default())
+                client.app.gcal_event_import(
+                    &mut client.session,
+                    &id,
+                    &written,
+                    &Default::default(),
+                )
             });
             let event_id = imported
                 .id
                 .clone()
                 .expect("the imported event carries an id");
 
-            let fetched = retry("event get", || client.event_get(&id, &event_id, None, None));
+            let fetched = retry("event get", || {
+                client
+                    .app
+                    .gcal_event_get(&mut client.session, &id, &event_id, None, None)
+            });
             let read = fetched.to_ical();
             assert!(
                 read.contains("X-PIMALAYA-TEST:kept verbatim"),
@@ -325,7 +376,8 @@ fn ical() {
             let edited = GcalEvent::from_ical(edited_document.as_bytes())
                 .expect("the edited document projects");
             let updated = retry("event update", || {
-                client.event_update(
+                client.app.gcal_event_update(
+                    &mut client.session,
                     &id,
                     &event_id,
                     &edited.clone().merge(&fetched),
@@ -339,7 +391,7 @@ fn ical() {
             assert_same_projection(&edited, &back, &edited_document, &reread);
         },
         |client| {
-            if let Err(err) = client.calendar_delete(&id) {
+            if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &id) {
                 report_leftover("calendar", &id, &err);
             }
         },
@@ -383,11 +435,16 @@ fn ical_instances() {
         |client| {
             let written = GcalEvent::from_ical(series.as_bytes()).expect("the series projects");
             let master = retry("series import", || {
-                client.event_import(&id, &written, &Default::default())
+                client.app.gcal_event_import(
+                    &mut client.session,
+                    &id,
+                    &written,
+                    &Default::default(),
+                )
             });
             let master_id = master.id.clone().expect("the series carries an id");
 
-            let instance_of = |client: &mut GcalClientStd, day: &str| {
+            let instance_of = |client: &mut Live, day: &str| {
                 let params = GcalEventInstanceListParams {
                     time_min: Some("2030-01-01T00:00:00Z"),
                     time_max: Some("2030-02-01T00:00:00Z"),
@@ -395,33 +452,44 @@ fn ical_instances() {
                 };
                 let identity = format!("RECURRENCE-ID;TZID=Europe/Paris:{day}T100000\r\n");
                 retry("series instances", || {
-                    client.event_instance_list(&id, &master_id, &params)
+                    client.app.gcal_event_instance_list(
+                        &mut client.session,
+                        &id,
+                        &master_id,
+                        &params,
+                    )
                 })
                 .items
                 .into_iter()
                 .find(|instance| instance.to_ical().contains(&identity))
                 .unwrap_or_else(|| panic!("no instance on {day}"))
             };
-            let read = |client: &mut GcalClientStd| {
+            let read = |client: &mut Live| {
                 let params = GcalEventListParams {
                     ical_uid: Some(&uid),
                     show_deleted: true,
                     ..Default::default()
                 };
-                let events = retry("series listing", || client.event_list(&id, &params)).items;
+                let events = retry("series listing", || {
+                    client
+                        .app
+                        .gcal_event_list(&mut client.session, &id, &params)
+                })
+                .items;
                 let (masters, instances): (Vec<GcalEvent>, Vec<GcalEvent>) = events
                     .into_iter()
                     .partition(|event| event.recurring_event_id.is_none());
                 let instances: Vec<&GcalEvent> = instances.iter().collect();
                 masters[0].to_ical_series(&instances)
             };
-            let replace = |client: &mut GcalClientStd, document: &str, current: &GcalEvent| {
+            let replace = |client: &mut Live, document: &str, current: &GcalEvent| {
                 let event = GcalEvent::from_ical(document.as_bytes())
                     .expect("the document projects")
                     .merge(current);
                 let event_id = current.id.clone().expect("the event carries an id");
                 retry("event update", || {
-                    client.event_update(
+                    client.app.gcal_event_update(
+                        &mut client.session,
                         &id,
                         &event_id,
                         &event,
@@ -444,7 +512,13 @@ fn ical_instances() {
             let target = instance_of(client, "20300124");
             let target_id = target.id.clone().expect("the instance carries an id");
             retry("instance delete", || {
-                client.event_delete(&id, &target_id, None, target.etag.as_deref())
+                client.app.gcal_event_delete(
+                    &mut client.session,
+                    &id,
+                    &target_id,
+                    None,
+                    target.etag.as_deref(),
+                )
             });
 
             let document = read(client);
@@ -472,7 +546,9 @@ fn ical_instances() {
             // replaced, then the instance.
             let renamed = format!("{summary} renamed");
             let master = retry("series get", || {
-                client.event_get(&id, &master_id, None, None)
+                client
+                    .app
+                    .gcal_event_get(&mut client.session, &id, &master_id, None, None)
             });
             replace(
                 client,
@@ -505,7 +581,7 @@ fn ical_instances() {
             );
         },
         |client| {
-            if let Err(err) = client.calendar_delete(&id) {
+            if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &id) {
                 report_leftover("calendar", &id, &err);
             }
         },
@@ -549,7 +625,12 @@ fn ical_series_with_its_instances() {
             assert_eq!(series.instances.len(), 1, "{:?}", series.instances);
 
             let master = retry("series import", || {
-                client.event_import(&id, &series.master, &Default::default())
+                client.app.gcal_event_import(
+                    &mut client.session,
+                    &id,
+                    &series.master,
+                    &Default::default(),
+                )
             });
             let master_id = master.id.clone().expect("the series carries an id");
 
@@ -561,7 +642,12 @@ fn ical_series_with_its_instances() {
                     ..Default::default()
                 };
                 let current = retry("instances in the window of an override", || {
-                    client.event_instance_list(&id, &master_id, &params)
+                    client.app.gcal_event_instance_list(
+                        &mut client.session,
+                        &id,
+                        &master_id,
+                        &params,
+                    )
                 })
                 .items
                 .into_iter()
@@ -571,7 +657,8 @@ fn ical_series_with_its_instances() {
                 let event = instance.clone().merge(&current);
                 let event_id = current.id.clone().expect("the instance carries an id");
                 retry("instance update", || {
-                    client.event_update(
+                    client.app.gcal_event_update(
+                        &mut client.session,
                         &id,
                         &event_id,
                         &event,
@@ -586,7 +673,12 @@ fn ical_series_with_its_instances() {
                 show_deleted: true,
                 ..Default::default()
             };
-            let events = retry("series listing", || client.event_list(&id, &params)).items;
+            let events = retry("series listing", || {
+                client
+                    .app
+                    .gcal_event_list(&mut client.session, &id, &params)
+            })
+            .items;
             let (masters, instances): (Vec<GcalEvent>, Vec<GcalEvent>) = events
                 .into_iter()
                 .partition(|event| event.recurring_event_id.is_none());
@@ -605,7 +697,7 @@ fn ical_series_with_its_instances() {
             );
         },
         |client| {
-            if let Err(err) = client.calendar_delete(&id) {
+            if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &id) {
                 report_leftover("calendar", &id, &err);
             }
         },
@@ -614,8 +706,10 @@ fn ical_series_with_its_instances() {
 
 /// Reads the account-wide resources: the colour palettes, the user
 /// settings and the calendar list.
-fn account_flow(client: &mut GcalClientStd, principal: Principal) {
-    let colors = retry("colors get", || client.colors_get());
+fn account_flow(client: &mut Live, principal: Principal) {
+    let colors = retry("colors get", || {
+        client.app.gcal_colors_get(&mut client.session)
+    });
     assert!(!colors.event.is_empty(), "the event palette is never empty");
     assert!(
         !colors.calendar.is_empty(),
@@ -634,7 +728,9 @@ fn account_flow(client: &mut GcalClientStd, principal: Principal) {
     }
 
     let calendars = retry("calendar list list", || {
-        client.calendar_list_entry_list(&Default::default())
+        client
+            .app
+            .gcal_calendar_list_entry_list(&mut client.session, &Default::default())
     });
     assert!(
         calendars
@@ -646,8 +742,12 @@ fn account_flow(client: &mut GcalClientStd, principal: Principal) {
 }
 
 /// Lists the user settings and fetches the first one by id.
-fn settings(client: &mut GcalClientStd) {
-    let settings = retry("settings list", || client.setting_list(&Default::default()));
+fn settings(client: &mut Live) {
+    let settings = retry("settings list", || {
+        client
+            .app
+            .gcal_setting_list(&mut client.session, &Default::default())
+    });
     assert!(
         settings
             .items
@@ -658,14 +758,17 @@ fn settings(client: &mut GcalClientStd) {
 
     if let Some(listed) = settings.items.first() {
         let id = listed.id.as_deref().expect("the setting carries an id");
-        let fetched = client.setting_get(id).expect("setting get");
+        let fetched = client
+            .app
+            .gcal_setting_get(&mut client.session, id)
+            .expect("setting get");
         assert_eq!(fetched.value, listed.value, "setting get value mismatch");
     }
 }
 
 /// Walks the CRUD surface on two throwaway secondary calendars: the
 /// main one, and the destination of an event move.
-fn calendar_flow(client: &mut GcalClientStd, principal: Principal) {
+fn calendar_flow(client: &mut Live, principal: Principal) {
     let summary = format!("io-gcal-test-{}", unix_millis());
     let id = calendar_create(client, &summary);
 
@@ -683,7 +786,7 @@ fn calendar_flow(client: &mut GcalClientStd, principal: Principal) {
                     event_move(client, &id, &other);
                 },
                 |client| {
-                    if let Err(err) = client.calendar_delete(&other) {
+                    if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &other) {
                         report_leftover("calendar", &other, &err);
                     }
                 },
@@ -700,7 +803,7 @@ fn calendar_flow(client: &mut GcalClientStd, principal: Principal) {
             }
         },
         |client| {
-            if let Err(err) = client.calendar_delete(&id) {
+            if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &id) {
                 report_leftover("calendar", &id, &err);
             }
         },
@@ -708,13 +811,16 @@ fn calendar_flow(client: &mut GcalClientStd, principal: Principal) {
 }
 
 /// Creates a secondary calendar and returns its id.
-fn calendar_create(client: &mut GcalClientStd, summary: &str) -> String {
+fn calendar_create(client: &mut Live, summary: &str) -> String {
     let created = retry("calendar insert", || {
-        client.calendar_insert(&GcalCalendar {
-            summary: Some(summary.to_owned()),
-            time_zone: Some(String::from("Europe/Paris")),
-            ..Default::default()
-        })
+        client.app.gcal_calendar_insert(
+            &mut client.session,
+            &GcalCalendar {
+                summary: Some(summary.to_owned()),
+                time_zone: Some(String::from("Europe/Paris")),
+                ..Default::default()
+            },
+        )
     });
 
     created.id.expect("the new calendar carries an id")
@@ -722,13 +828,16 @@ fn calendar_create(client: &mut GcalClientStd, summary: &str) -> String {
 
 /// Reads back the calendar, patches then replaces it, and checks the
 /// entry the creation added to the calendar list.
-fn calendar_metadata(client: &mut GcalClientStd, id: &str, summary: &str, principal: Principal) {
-    let fetched = retry("calendar get", || client.calendar_get(id));
+fn calendar_metadata(client: &mut Live, id: &str, summary: &str, principal: Principal) {
+    let fetched = retry("calendar get", || {
+        client.app.gcal_calendar_get(&mut client.session, id)
+    });
     assert_eq!(fetched.summary.as_deref(), Some(summary));
     assert_eq!(fetched.time_zone.as_deref(), Some("Europe/Paris"));
 
     let patched = retry("calendar patch", || {
-        client.calendar_patch(
+        client.app.gcal_calendar_patch(
+            &mut client.session,
             id,
             &GcalCalendar {
                 description: Some(String::from("patched by the io-gcal suite")),
@@ -747,7 +856,8 @@ fn calendar_metadata(client: &mut GcalClientStd, id: &str, summary: &str, princi
     );
 
     let updated = retry("calendar update", || {
-        client.calendar_update(
+        client.app.gcal_calendar_update(
+            &mut client.session,
             id,
             &GcalCalendar {
                 summary: Some(summary.to_owned()),
@@ -763,7 +873,9 @@ fn calendar_metadata(client: &mut GcalClientStd, id: &str, summary: &str, princi
     );
 
     let entry = retry("calendar list entry get", || {
-        client.calendar_list_entry_get(id)
+        client
+            .app
+            .gcal_calendar_list_entry_get(&mut client.session, id)
     });
     assert_eq!(entry.access_role, Some(GcalAccessRole::Owner));
 
@@ -773,7 +885,8 @@ fn calendar_metadata(client: &mut GcalClientStd, id: &str, summary: &str, princi
     }
 
     let renamed = retry("calendar list entry patch", || {
-        client.calendar_list_entry_patch(
+        client.app.gcal_calendar_list_entry_patch(
+            &mut client.session,
             id,
             &GcalCalendarListEntry {
                 summary_override: Some(String::from("io-gcal override")),
@@ -790,9 +903,10 @@ fn calendar_metadata(client: &mut GcalClientStd, id: &str, summary: &str, princi
 
 /// Creates, imports, reads, writes, expands and deletes events, then
 /// replays the listing incrementally to see the deletion reported.
-fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
+fn events(client: &mut Live, calendar_id: &str, summary: &str) {
     let event = retry("event insert", || {
-        client.event_insert(
+        client.app.gcal_event_insert(
+            &mut client.session,
             calendar_id,
             &GcalEvent {
                 summary: Some(String::from("io-gcal test event")),
@@ -806,13 +920,16 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
     let event_id = event.id.clone().expect("the new event carries an id");
 
     let fetched = retry("event get", || {
-        client.event_get(calendar_id, &event_id, None, None)
+        client
+            .app
+            .gcal_event_get(&mut client.session, calendar_id, &event_id, None, None)
     });
     assert_eq!(fetched.summary.as_deref(), Some("io-gcal test event"));
     assert!(fetched.ical_uid.is_some(), "the API assigns an iCalUID");
 
     let patched = retry("event patch", || {
-        client.event_patch(
+        client.app.gcal_event_patch(
+            &mut client.session,
             calendar_id,
             &event_id,
             &GcalEvent {
@@ -835,7 +952,8 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
     let mut replacement = patched.clone();
     replacement.summary = Some(String::from("io-gcal test event renamed"));
     let updated = retry("event update", || {
-        client.event_update(
+        client.app.gcal_event_update(
+            &mut client.session,
             calendar_id,
             &event_id,
             &replacement,
@@ -850,7 +968,8 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
 
     let ical_uid = format!("{summary}@pimalaya.org");
     let imported = retry("event import", || {
-        client.event_import(
+        client.app.gcal_event_import(
+            &mut client.session,
             calendar_id,
             &GcalEvent {
                 ical_uid: Some(ical_uid.clone()),
@@ -869,7 +988,8 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
     );
 
     let series = retry("recurring event insert", || {
-        client.event_insert(
+        client.app.gcal_event_insert(
+            &mut client.session,
             calendar_id,
             &GcalEvent {
                 summary: Some(String::from("io-gcal test series")),
@@ -888,7 +1008,8 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
     let series_id = series.id.clone().expect("the new series carries an id");
 
     let instances = retry("event instances", || {
-        client.event_instance_list(
+        client.app.gcal_event_instance_list(
+            &mut client.session,
             calendar_id,
             &series_id,
             &GcalEventInstanceListParams::default(),
@@ -897,12 +1018,18 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
     assert_eq!(instances.items.len(), 3, "COUNT=3 expands to three");
 
     let quick = retry("event quick add", || {
-        client.event_quick_add(calendar_id, "io-gcal quick event on 2030-03-05 10am", None)
+        client.app.gcal_event_quick_add(
+            &mut client.session,
+            calendar_id,
+            "io-gcal quick event on 2030-03-05 10am",
+            None,
+        )
     });
     assert!(quick.id.is_some());
 
     let baseline = retry("events list", || {
-        client.event_list(
+        client.app.gcal_event_list(
+            &mut client.session,
             calendar_id,
             &GcalEventListParams {
                 single_events: true,
@@ -922,11 +1049,14 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
         .expect("the last page carries a sync token");
 
     retry("event delete", || {
-        client.event_delete(calendar_id, &event_id, None, None)
+        client
+            .app
+            .gcal_event_delete(&mut client.session, calendar_id, &event_id, None, None)
     });
 
     let changed = retry("incremental events list", || {
-        client.event_list(
+        client.app.gcal_event_list(
+            &mut client.session,
             calendar_id,
             &GcalEventListParams {
                 single_events: true,
@@ -944,9 +1074,10 @@ fn events(client: &mut GcalClientStd, calendar_id: &str, summary: &str) {
 }
 
 /// Moves an event from one calendar the run owns to the other.
-fn event_move(client: &mut GcalClientStd, from: &str, to: &str) {
+fn event_move(client: &mut Live, from: &str, to: &str) {
     let event = retry("event insert", || {
-        client.event_insert(
+        client.app.gcal_event_insert(
+            &mut client.session,
             from,
             &GcalEvent {
                 summary: Some(String::from("io-gcal test move")),
@@ -960,21 +1091,26 @@ fn event_move(client: &mut GcalClientStd, from: &str, to: &str) {
     let event_id = event.id.clone().expect("the new event carries an id");
 
     let moved = retry("event move", || {
-        client.event_move(from, &event_id, to, None)
+        client
+            .app
+            .gcal_event_move(&mut client.session, from, &event_id, to, None)
     });
     assert_eq!(moved.id.as_deref(), Some(event_id.as_str()));
 
     let fetched = retry("event get in the destination", || {
-        client.event_get(to, &event_id, None, None)
+        client
+            .app
+            .gcal_event_get(&mut client.session, to, &event_id, None, None)
     });
     assert_eq!(fetched.summary.as_deref(), Some("io-gcal test move"));
 }
 
 /// Adds a calendar the principal owns to its calendar list, where it
 /// already sits, replaces the entry, then fails to remove it.
-fn calendar_list(client: &mut GcalClientStd, calendar_id: &str) {
+fn calendar_list(client: &mut Live, calendar_id: &str) {
     let inserted = retry("calendar list entry insert", || {
-        client.calendar_list_entry_insert(
+        client.app.gcal_calendar_list_entry_insert(
+            &mut client.session,
             &GcalCalendarListEntry {
                 id: Some(calendar_id.to_owned()),
                 ..Default::default()
@@ -986,7 +1122,8 @@ fn calendar_list(client: &mut GcalClientStd, calendar_id: &str) {
     assert_eq!(inserted.access_role, Some(GcalAccessRole::Owner));
 
     let updated = retry("calendar list entry update", || {
-        client.calendar_list_entry_update(
+        client.app.gcal_calendar_list_entry_update(
+            &mut client.session,
             calendar_id,
             &GcalCalendarListEntry {
                 summary_override: Some(String::from("io-gcal replaced")),
@@ -1001,15 +1138,15 @@ fn calendar_list(client: &mut GcalClientStd, calendar_id: &str) {
     );
 
     let refused = retry("calendar list entry delete", || {
-        match client.calendar_list_entry_delete(calendar_id) {
+        match client
+            .app
+            .gcal_calendar_list_entry_delete(&mut client.session, calendar_id)
+        {
             Ok(_) => panic!("a data owner removed its own calendar from its list"),
             Err(err) if rate_limited(&err) => Err(err),
             Err(err) => Ok(err),
         }
     });
-    let GcalClientError::Send(refused) = refused else {
-        panic!("calendar list entry delete: {refused:?}");
-    };
     assert!(
         refused
             .api()
@@ -1020,9 +1157,11 @@ fn calendar_list(client: &mut GcalClientStd, calendar_id: &str) {
 
 /// Reads the access control list, adds a rule, rewrites it, then
 /// removes it.
-fn sharing(client: &mut GcalClientStd, calendar_id: &str) {
+fn sharing(client: &mut Live, calendar_id: &str) {
     let acl = retry("acl list", || {
-        client.acl_rule_list(calendar_id, &Default::default())
+        client
+            .app
+            .gcal_acl_rule_list(&mut client.session, calendar_id, &Default::default())
     });
     assert!(
         acl.items
@@ -1040,17 +1179,22 @@ fn sharing(client: &mut GcalClientStd, calendar_id: &str) {
         ..Default::default()
     };
     let created = retry("acl rule insert", || {
-        client.acl_rule_insert(calendar_id, &rule, Some(false))
+        client
+            .app
+            .gcal_acl_rule_insert(&mut client.session, calendar_id, &rule, Some(false))
     });
     let rule_id = created.id.clone().expect("the new rule carries an id");
 
     let fetched = retry("acl rule get", || {
-        client.acl_rule_get(calendar_id, &rule_id)
+        client
+            .app
+            .gcal_acl_rule_get(&mut client.session, calendar_id, &rule_id)
     });
     assert_eq!(fetched.role, Some(GcalAccessRole::Reader));
 
     let patched = retry("acl rule patch", || {
-        client.acl_rule_patch(
+        client.app.gcal_acl_rule_patch(
+            &mut client.session,
             calendar_id,
             &rule_id,
             &GcalAclRule {
@@ -1063,17 +1207,26 @@ fn sharing(client: &mut GcalClientStd, calendar_id: &str) {
     assert_eq!(patched.role, Some(GcalAccessRole::FreeBusyReader));
 
     let updated = retry("acl rule update", || {
-        client.acl_rule_update(calendar_id, &rule_id, &rule, Some(false))
+        client.app.gcal_acl_rule_update(
+            &mut client.session,
+            calendar_id,
+            &rule_id,
+            &rule,
+            Some(false),
+        )
     });
     assert_eq!(updated.role, Some(GcalAccessRole::Reader));
 
-    if let Err(err) = client.acl_rule_delete(calendar_id, &rule_id) {
+    if let Err(err) = client
+        .app
+        .gcal_acl_rule_delete(&mut client.session, calendar_id, &rule_id)
+    {
         report_leftover("acl rule", &rule_id, &err);
     }
 }
 
 /// Asks for the busy periods of the calendar the run created.
-fn free_busy(client: &mut GcalClientStd, calendar_id: &str) {
+fn free_busy(client: &mut Live, calendar_id: &str) {
     let request = GcalFreeBusyRequest {
         time_min: Some(String::from("2030-02-01T00:00:00Z")),
         time_max: Some(String::from("2030-03-01T00:00:00Z")),
@@ -1083,7 +1236,11 @@ fn free_busy(client: &mut GcalClientStd, calendar_id: &str) {
         ..Default::default()
     };
 
-    let response = retry("free/busy query", || client.free_busy_query(&request));
+    let response = retry("free/busy query", || {
+        client
+            .app
+            .gcal_free_busy_query(&mut client.session, &request)
+    });
     let calendar = response
         .calendars
         .get(calendar_id)
@@ -1190,12 +1347,22 @@ enum Principal {
     Delegated,
 }
 
-/// Opens the TCP and TLS connection out of the environment token.
-fn connect(principal: Principal) -> GcalClientStd {
+/// Builds the catalogue and the session out of the environment token.
+fn connect(principal: Principal) -> Live {
     env_logger::try_init().ok();
 
-    let http_auth = SecretString::from(format!("Bearer {}", token(principal)));
-    GcalClientStd::new(http_auth, GcalClientOptions::default())
+    let view = NetView {
+        connect_timeout: Some(TIMEOUT),
+        read_timeout: Some(TIMEOUT),
+        write_timeout: Some(TIMEOUT),
+        ..NetView::default()
+    };
+    let mut app = App::new(Box::leak(Box::new(view)));
+
+    let token = token(&mut app, principal);
+    let session = GcalSession::new(SecretString::from(format!("Bearer {token}")));
+
+    Live { app, session }
 }
 
 /// The bearer token the run authenticates with.
@@ -1205,7 +1372,7 @@ fn connect(principal: Principal) -> GcalClientStd {
 /// inline in `GCAL_SERVICE_ACCOUNT_KEY` or at the path
 /// `GCAL_SERVICE_ACCOUNT_KEY_FILE`, is traded for a fresh token, acting
 /// as `GCAL_SERVICE_ACCOUNT_SUBJECT` for a delegated principal.
-fn token(principal: Principal) -> String {
+fn token(app: &mut App, principal: Principal) -> String {
     if let Ok(token) = env::var("GCAL_ACCESS_TOKEN") {
         return token;
     }
@@ -1218,8 +1385,8 @@ fn token(principal: Principal) -> String {
     };
 
     match principal {
-        Principal::ServiceAccount => mint_token(&key, None, &[CALENDAR_SCOPE]),
-        Principal::Delegated => mint_token(&key, Some(subject()), DELEGATED_SCOPES),
+        Principal::ServiceAccount => mint_token(app, &key, None, &[CALENDAR_SCOPE]),
+        Principal::Delegated => mint_token(app, &key, Some(subject()), DELEGATED_SCOPES),
     }
 }
 
@@ -1273,9 +1440,14 @@ fn default_token_uri() -> String {
 /// deviation from the RFC, and io-oauth models it: the token endpoint
 /// reads them from there rather than from the request body.
 ///
-/// `iat` and `exp` come from the clock here, in the std client; the
+/// `iat` and `exp` come from the clock here, through the session; the
 /// coroutines underneath stay clock-free.
-fn mint_token(key: &str, subject: Option<String>, scopes: &[&'static str]) -> String {
+fn mint_token(
+    app: &mut App,
+    key: &str,
+    subject: Option<String>,
+    scopes: &[&'static str],
+) -> String {
     let key: ServiceAccountKey =
         serde_json::from_str(key).expect("the service account key is valid JSON");
 
@@ -1284,8 +1456,7 @@ fn mint_token(key: &str, subject: Option<String>, scopes: &[&'static str]) -> St
 
     let token_uri: Url = key.token_uri.parse().expect("the token URI is a valid URL");
 
-    let mut client =
-        Oauth20ClientStd::new(NetHost::default(), token_uri, key.client_email.as_str());
+    let mut session = Oauth20Session::new(token_uri, key.client_email.as_str());
 
     let claims = Oauth20JwtBearerClaims {
         iss: key.client_email.as_str().into(),
@@ -1294,7 +1465,7 @@ fn mint_token(key: &str, subject: Option<String>, scopes: &[&'static str]) -> St
         ..Default::default()
     };
 
-    let assertion = client
+    let assertion = session
         .jwt_bearer_assertion_sign(&signer, claims, None, Duration::from_secs(600))
         .expect("sign the assertion");
 
@@ -1303,8 +1474,8 @@ fn mint_token(key: &str, subject: Option<String>, scopes: &[&'static str]) -> St
         scope: Default::default(),
     };
 
-    let response = client
-        .jwt_bearer_grant_request(params)
+    let response = app
+        .oauth20_jwt_bearer_grant_request(&mut session, params)
         .expect("trade the assertion for an access token");
 
     match response {
@@ -1347,10 +1518,10 @@ fn unix_millis() -> u128 {
 /// skipped the moment anything goes wrong, and each failed run leaves a
 /// calendar behind for good. Whatever a run created has to be torn down
 /// on the failing path too, which is the one where it matters.
-fn with_cleanup<B, C>(client: &mut GcalClientStd, body: B, cleanup: C)
+fn with_cleanup<B, C>(client: &mut Live, body: B, cleanup: C)
 where
-    B: FnOnce(&mut GcalClientStd),
-    C: FnOnce(&mut GcalClientStd),
+    B: FnOnce(&mut Live),
+    C: FnOnce(&mut Live),
 {
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| body(client)));
 
@@ -1378,7 +1549,7 @@ fn report_leftover(what: &str, id: &str, err: &dyn Debug) {
 /// within seconds, enough to trip the per-user limit.
 ///
 /// [`GcalSendError::is_retryable`]: io_gcal::v3::send::GcalSendError::is_retryable
-fn retry<T>(what: &str, mut call: impl FnMut() -> Result<T, GcalClientError>) -> T {
+fn retry<T>(what: &str, mut call: impl FnMut() -> Result<T, GcalSendError>) -> T {
     let mut delay = Duration::from_secs(2);
 
     for attempt in 1..=6 {
@@ -1398,11 +1569,7 @@ fn retry<T>(what: &str, mut call: impl FnMut() -> Result<T, GcalClientError>) ->
 
 /// Whether Google refused the call for a rate limit: a transient status,
 /// or the 403 Calendar answers a quota burst with.
-fn rate_limited(err: &GcalClientError) -> bool {
-    let GcalClientError::Send(err) = err else {
-        return false;
-    };
-
+fn rate_limited(err: &GcalSendError) -> bool {
     err.is_retryable()
         || (err.status() == Some(403) && {
             let message = err.to_string().to_lowercase();
