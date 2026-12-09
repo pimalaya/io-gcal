@@ -58,7 +58,7 @@
 //!     net: io_free_hosts::net::std;
 //! }
 //!
-//! let mut app = App::new(&net_view);
+//! let mut app = App::new(&config);
 //! let mut session = GcalSession::new(SecretString::from("Bearer token"));
 //! let events = app.gcal_event_list(&mut session, "primary", &params)?;
 //! ```

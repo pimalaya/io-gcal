@@ -16,7 +16,7 @@
 //! io-free-hosts' std net module with the provider its dev-dependency
 //! enables (`rustls-ring`).
 
-use std::env;
+use std::{env, sync::Arc};
 
 use io_free_hosts::net::view::NetView;
 use io_gcal::v3::{
@@ -30,14 +30,24 @@ io_free::app! {
     env: io_free_hosts::env::std;
 }
 
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
 fn main() {
     env_logger::try_init().ok();
 
     let token = env::var("GCAL_ACCESS_TOKEN").expect("GCAL_ACCESS_TOKEN not set");
     let http_auth = SecretString::from(format!("Bearer {token}"));
 
-    let view = NetView::default();
-    let mut app = App::new(&view);
+    let config = Config(Arc::new(NetView::default()));
+    let mut app = App::new(&config);
     let mut session = GcalSession::new(http_auth);
 
     let params = GcalEventListParams {
