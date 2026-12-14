@@ -13,21 +13,21 @@
 //! ```
 //!
 //! The crate picks no TLS provider: this example's catalogue takes
-//! io-free-hosts' std net module with the provider its dev-dependency
-//! enables (`rustls-ring`).
+//! io-net-std's net module with the provider its dev-dependency enables
+//! (`rustls-ring`).
 
 use std::{env, sync::Arc};
 
-use io_free_hosts::net::view::NetView;
 use io_gcal::v3::{
     client::{GcalRun, GcalSession},
     rest::events::list::GcalEventListParams,
 };
+use io_net_std::view::NetView;
 use secrecy::SecretString;
 
 io_free::app! {
-    net: io_free_hosts::net::std;
-    env: io_free_hosts::env::std;
+    net: io_net_std;
+    env: io_env_std;
 }
 
 /// The application's configuration: the net view alone, shared with the

@@ -8,7 +8,6 @@ mod scripted;
 
 use core::{error::Error, future::Future, time::Duration};
 
-use io_free::net::connect::NetProfile;
 use io_gcal::v3::{
     rest::{
         calendars::{delete::gcal_calendar_delete, get::gcal_calendar_get},
@@ -25,6 +24,7 @@ use io_http::{
     rfc9110::request::{HttpRequest, HttpRequestError},
     rfc9112::send::Http11SendError,
 };
+use io_net::connect::NetProfile;
 use secrecy::SecretString;
 use serde::Serialize;
 use serde_json::Value;

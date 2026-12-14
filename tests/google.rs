@@ -76,7 +76,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use io_free_hosts::net::view::NetView;
 use io_gcal::v3::{
     client::{GcalRun, GcalSession},
     rest::{
@@ -92,6 +91,7 @@ use io_gcal::v3::{
     },
     send::GcalSendError,
 };
+use io_net_std::view::NetView;
 use io_oauth::{
     client::{Oauth20Run, Oauth20Session},
     rfc7523::{
@@ -104,9 +104,9 @@ use serde::Deserialize;
 use url::Url;
 
 io_free::app! {
-    net: io_free_hosts::net::std;
-    env: io_free_hosts::env::std;
-    time: io_free_hosts::time::std;
+    net: io_net_std;
+    env: io_env_std;
+    time: io_time_std;
 }
 
 /// The application's configuration: the net view alone, shared with the

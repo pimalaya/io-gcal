@@ -18,7 +18,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["client"]
-client = ["dep:io-free", "dep:io-http", "io-http/client", "io-http/serde", "dep:log", "dep:secrecy", "dep:url"]
+client = ["dep:io-free", "dep:io-http", "dep:io-net", "io-http/client", "io-http/serde", "dep:log", "dep:secrecy", "dep:url"]
 ical = ["dep:ical-rs", "dep:jiff", "dep:log"]
 
 [[example]]
@@ -93,9 +93,11 @@ required-features = ["client"]
 
 [dev-dependencies]
 env_logger = "0.11"
+io-env-std = { version = "0.1", default-features = false }
 io-free = { version = "0.1", default-features = false }
-io-free-hosts = { version = "0.1", default-features = false, features = ["std", "env", "time", "rustls-ring"] }
+io-net-std = { version = "0.1", default-features = false, features = ["rustls-ring"] }
 io-oauth = { version = "0.8", default-features = false, features = ["client", "jwt-bearer", "std"] }
+io-time-std = { version = "0.1", default-features = false }
 secrecy = { version = "0.10", default-features = false }
 serde_json = "1"
 url = { version = "2.5", default-features = false }
@@ -104,6 +106,7 @@ url = { version = "2.5", default-features = false }
 ical-rs = { version = "0.7.1", default-features = false, features = ["parser", "tzdb"], optional = true }
 io-free = { version = "0.1", default-features = false, optional = true }
 io-http = { version = "0.9", default-features = false, optional = true }
+io-net = { version = "0.1", default-features = false, optional = true }
 jiff = { version = "1", default-features = false, features = ["alloc"], optional = true }
 log = { version = "0.4", default-features = false, optional = true }
 secrecy = { version = "0.10", default-features = false, optional = true }
@@ -112,8 +115,13 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 url = { version = "2.5", default-features = false, features = ["serde"], optional = true }
 
 [patch.crates-io]
+io-env = { git = "https://github.com/pimalaya/io-env", branch = "master" }
+io-env-std = { git = "https://github.com/pimalaya/io-env-std", branch = "master" }
 io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
-io-free-hosts = { git = "https://github.com/pimalaya/io-free-hosts", branch = "master" }
 io-http = { git = "https://github.com/pimalaya/io-http", branch = "coroutine-v2" }
+io-net = { git = "https://github.com/pimalaya/io-net", branch = "master" }
+io-net-std = { git = "https://github.com/pimalaya/io-net-std", branch = "master" }
 io-oauth = { git = "https://github.com/pimalaya/io-oauth", branch = "coroutine-v2" }
 io-socks = { git = "https://github.com/pimalaya/io-socks", branch = "master" }
+io-time = { git = "https://github.com/pimalaya/io-time", branch = "master" }
+io-time-std = { git = "https://github.com/pimalaya/io-time-std", branch = "master" }
