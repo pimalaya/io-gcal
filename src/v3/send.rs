@@ -619,3 +619,210 @@ pub fn parse_api_error(http_status: u16, body: &[u8]) -> (u16, String) {
         (http_status, message)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::error::Error;
+
+    use alloc::{
+        boxed::Box,
+        format,
+        string::{String, ToString},
+        vec,
+        vec::Vec,
+    };
+
+    use io_http::{
+        coroutine::HttpSendError,
+        rfc3986::query::{HttpQuerySerializeError, http_query_append, http_query_field_serialize},
+    };
+    use io_net::NetError;
+    use secrecy::SecretString;
+    use serde::Serialize;
+    use serde_json::from_str;
+    use url::Url;
+
+    use crate::v3::send::{
+        GcalApiError, GcalSendError, gcal_api_url, gcal_request, gcal_request_with, parse_api_error,
+    };
+
+    #[test]
+    fn flags_the_transient_statuses_as_retryable() {
+        for status in [429, 500, 502, 503, 504] {
+            let (_, message) = parse_api_error(status, b"");
+            assert_eq!(message, "unknown Calendar API error");
+
+            let err = GcalSendError::Api(Box::new(GcalApiError {
+                status,
+                message: message.clone(),
+                method: String::from("GET"),
+                ..Default::default()
+            }));
+            assert!(err.is_retryable(), "{status} should be retryable");
+            assert!(!err.is_sync_token_expired());
+        }
+
+        for status in [400, 401, 403, 404, 409, 410] {
+            let err = GcalSendError::Api(Box::new(GcalApiError {
+                status,
+                message: String::from("nope"),
+                method: String::from("GET"),
+                ..Default::default()
+            }));
+            assert!(!err.is_retryable(), "{status} should not be retryable");
+        }
+    }
+
+    #[test]
+    fn tells_a_rate_limit_from_another_refusal() {
+        let error = |code: u16, reason: &str, status: &str| {
+            GcalApiError::parse(
+                code,
+                format!(
+                    r#"{{"error":{{"code":{code},"message":"no","errors":[{{"reason":"{reason}"}}],"status":"{status}"}}}}"#
+                )
+                .as_bytes(),
+            )
+        };
+
+        assert!(error(403, "userRateLimitExceeded", "PERMISSION_DENIED").is_rate_limited());
+        assert!(error(403, "quotaExceeded", "PERMISSION_DENIED").is_rate_limited());
+        assert!(error(400, "badRequest", "RESOURCE_EXHAUSTED").is_rate_limited());
+        assert!(error(429, "badRequest", "UNKNOWN").is_rate_limited());
+
+        // NOTE: waiting does not lift the daily quota.
+        let daily = error(403, "dailyLimitExceeded", "PERMISSION_DENIED");
+        assert!(daily.has_reason("dailyLimitExceeded"));
+        assert!(!daily.is_rate_limited());
+        assert!(!daily.is_retryable());
+
+        let denied = error(403, "insufficientPermissions", "PERMISSION_DENIED");
+        assert!(!denied.is_rate_limited());
+
+        let missing = error(404, "notFound", "NOT_FOUND");
+        assert!(missing.is_not_found());
+        assert!(!missing.is_retryable());
+    }
+
+    #[test]
+    fn parses_error_bodies() {
+        let (status, message) =
+            parse_api_error(400, br#"{"error":{"code":403,"message":"Forbidden"}}"#);
+        assert_eq!(status, 403);
+        assert_eq!(message, "Forbidden");
+
+        // NOTE: an envelope without a code keeps the HTTP status, and a
+        // blank message falls back rather than surfacing as an empty error.
+        let (status, message) = parse_api_error(418, br#"{"error":{"message":"   "}}"#);
+        assert_eq!(status, 418);
+        assert_eq!(message, "unknown Calendar API error");
+
+        let (status, message) = parse_api_error(500, b"  boom  ");
+        assert_eq!(status, 500);
+        assert_eq!(message, "boom");
+
+        let (status, message) = parse_api_error(503, b"");
+        assert_eq!(status, 503);
+        assert_eq!(message, "unknown Calendar API error");
+    }
+
+    /// No parameter of the crate holds a value the serializer refuses, so
+    /// the refusal is provoked on the lines every call taking parameters
+    /// builds its URL with: a struct of them, then a single one.
+    #[test]
+    fn refuses_a_parameter_the_query_cannot_carry() {
+        #[derive(Serialize)]
+        struct Params {
+            pair: (u32, u32),
+        }
+
+        fn list_url(params: &Params) -> Result<Url, GcalSendError> {
+            let mut url = gcal_api_url(&["users", "me", "settings"])?;
+            http_query_append(&mut url, params)?;
+            Ok(url)
+        }
+
+        fn field_url(send_updates: &(u32, u32)) -> Result<Url, GcalSendError> {
+            let mut url = gcal_api_url(&["calendars", "primary", "events", "event-1"])?;
+            let send_updates = http_query_field_serialize("sendUpdates", send_updates)?;
+            url.query_pairs_mut().extend_pairs(send_updates);
+            Ok(url)
+        }
+
+        let cause = HttpQuerySerializeError::UnsupportedShape;
+
+        for ret in [list_url(&Params { pair: (1, 2) }), field_url(&(1, 2))] {
+            let err = ret.unwrap_err();
+
+            assert!(
+                matches!(&err, GcalSendError::InvalidRequest(_)),
+                "got: {err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!("Invalid Calendar request: {cause}")
+            );
+            assert!(err.source().is_none());
+        }
+    }
+
+    /// The token and the content type are checked where the request is
+    /// built, before anything is asked, and the error names the header,
+    /// never its value.
+    #[test]
+    fn header_value_holding_a_control_character_is_refused() {
+        for token in ["Bearer fake\r\nX-Injected: 1", "Bearer fake\n", "Bearer \0"] {
+            let auth = SecretString::from(token);
+            let url = gcal_api_url(&["colors"]).unwrap();
+            let err = gcal_request(&auth, "GET", url).unwrap_err();
+
+            assert!(
+                matches!(&err, GcalSendError::InvalidRequest(r) if r.contains("Authorization")),
+                "{err:?}"
+            );
+            assert!(!err.to_string().contains("fake"), "{err}");
+        }
+
+        let auth = SecretString::from("Bearer fake-token");
+        let url = gcal_api_url(&["colors"]).unwrap();
+        let content_type = Some("application/json\r\nX-Injected: 1");
+        let err = gcal_request_with(&auth, "POST", url, content_type, Vec::new(), None);
+        let err = err.unwrap_err();
+
+        assert!(
+            matches!(&err, GcalSendError::InvalidRequest(r) if r.contains("Content-Type")),
+            "{err:?}"
+        );
+        assert!(!err.to_string().contains("Injected"), "{err}");
+    }
+
+    /// Each message of an error's chain says its own level only: none
+    /// repeats the message of a source below it, which a caller prints
+    /// by walking `source()`.
+    #[test]
+    fn no_error_message_repeats_its_source() {
+        let json = || from_str::<u8>("x").unwrap_err();
+        let lost = || HttpSendError::Connect(NetError::Eof);
+        let url = || Url::parse("no scheme").unwrap_err();
+
+        let errors: Vec<Box<dyn Error>> = vec![
+            Box::new(GcalSendError::Send(lost())),
+            Box::new(GcalSendError::SerializeRequest(json())),
+            Box::new(GcalSendError::ParseResponse(json())),
+            Box::new(GcalSendError::ParseUrl(url())),
+        ];
+
+        for err in errors {
+            let top = err.to_string();
+            let mut cur = err.source();
+
+            while let Some(source) = cur {
+                assert!(
+                    !top.contains(&source.to_string()),
+                    "{top:?} repeats {source}"
+                );
+                cur = source.source();
+            }
+        }
+    }
+}

@@ -64,10 +64,11 @@ The crate targets version 3 of the [Google Calendar API](https://developers.goog
 An application declares its catalogue once with io-free's `app!`, then calls the commands of `GcalRun` on it, lending each a `GcalSession` that holds the credential and the connections kept from command to command:
 
 ```rust,ignore
+use io_free::app;
 use io_gcal::v3::client::{GcalRun, GcalSession};
 use secrecy::SecretString;
 
-io_free::app! {
+app! {
     net: io_net_std;
     env: io_env_std;
 }

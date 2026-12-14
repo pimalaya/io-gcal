@@ -52,11 +52,6 @@ path = "tests/client.rs"
 required-features = ["client"]
 
 [[test]]
-name = "colors"
-path = "tests/colors.rs"
-required-features = ["client"]
-
-[[test]]
 name = "events"
 path = "tests/events.rs"
 required-features = ["client"]
@@ -70,11 +65,6 @@ required-features = ["client"]
 name = "google"
 path = "tests/google.rs"
 required-features = ["client"]
-
-[[test]]
-name = "ical"
-path = "tests/ical.rs"
-required-features = ["ical"]
 
 [[test]]
 name = "paths"

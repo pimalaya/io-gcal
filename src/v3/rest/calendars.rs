@@ -128,3 +128,80 @@ pub struct GcalEventLabel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{format, string::String, vec};
+
+    use serde_json::{from_str, to_string};
+
+    use crate::v3::rest::{
+        calendars::{
+            GcalCalendar, GcalConferenceProperties, GcalConferenceSolutionType, GcalEventLabel,
+            GcalLabelProperties,
+        },
+        tests::assert_keeps_unknown,
+    };
+
+    #[test]
+    fn round_trips_the_event_labels_of_a_calendar() {
+        let calendar = GcalCalendar {
+            summary: Some(String::from("Labelled")),
+            label_properties: Some(GcalLabelProperties {
+                event_labels: vec![GcalEventLabel {
+                    name: Some(String::from("Focus")),
+                    background_color: Some(String::from("#039be5")),
+                    ..Default::default()
+                }],
+            }),
+            conference_properties: Some(GcalConferenceProperties {
+                allowed_conference_solution_types: vec![
+                    GcalConferenceSolutionType::HangoutsMeet,
+                    GcalConferenceSolutionType::AddOn,
+                ],
+            }),
+            ..Default::default()
+        };
+
+        let json = to_string(&calendar).unwrap();
+        assert!(
+            json.contains(r##""backgroundColor":"#039be5""##),
+            "got: {json}"
+        );
+        assert!(
+            json.contains(r#""allowedConferenceSolutionTypes":["hangoutsMeet","addOn"]"#),
+            "got: {json}"
+        );
+
+        let reparsed: GcalCalendar = from_str(&json).unwrap();
+        assert_eq!(calendar, reparsed);
+    }
+
+    #[test]
+    fn spells_out_every_conference_solution_type() {
+        let types = [
+            ("eventHangout", GcalConferenceSolutionType::EventHangout),
+            (
+                "eventNamedHangout",
+                GcalConferenceSolutionType::EventNamedHangout,
+            ),
+            ("hangoutsMeet", GcalConferenceSolutionType::HangoutsMeet),
+            ("addOn", GcalConferenceSolutionType::AddOn),
+        ];
+
+        for (wire, solution_type) in types {
+            let json = format!(r#""{wire}""#);
+            assert_eq!(to_string(&solution_type).unwrap(), json);
+            assert_eq!(
+                from_str::<GcalConferenceSolutionType>(&json).unwrap(),
+                solution_type,
+                "{wire}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_a_conference_solution_type_it_does_not_know() {
+        assert_keeps_unknown::<GcalConferenceSolutionType>();
+    }
+}

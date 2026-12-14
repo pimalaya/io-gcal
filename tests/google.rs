@@ -76,6 +76,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use io_free::app;
 use io_gcal::v3::{
     client::{GcalRun, GcalSession},
     rest::{
@@ -103,7 +104,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use url::Url;
 
-io_free::app! {
+app! {
     net: io_net_std;
     env: io_env_std;
     time: io_time_std;
@@ -775,6 +776,12 @@ fn settings(client: &mut Live) {
             .expect("setting get");
         assert_eq!(fetched.value, listed.value, "setting get value mismatch");
     }
+
+    let zone = retry("timezone setting get", || {
+        client.app.gcal_setting_get(&mut client.session, "timezone")
+    });
+    assert_eq!(zone.id.as_deref(), Some("timezone"));
+    assert!(zone.value.is_some(), "every account has a time zone");
 }
 
 /// Walks the CRUD surface on two throwaway secondary calendars: the
@@ -795,9 +802,12 @@ fn calendar_flow(client: &mut Live, principal: Principal) {
                 client,
                 |client| {
                     event_move(client, &id, &other);
+                    calendar_delete(client, &other);
                 },
                 |client| {
-                    if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &other) {
+                    if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &other)
+                        && !err.is_not_found()
+                    {
                         report_leftover("calendar", &other, &err);
                     }
                 },
@@ -819,6 +829,21 @@ fn calendar_flow(client: &mut Live, principal: Principal) {
             }
         },
     );
+}
+
+/// Deletes a calendar the run created as a step, then reads it as not
+/// found.
+fn calendar_delete(client: &mut Live, id: &str) {
+    retry("calendar delete", || {
+        client.app.gcal_calendar_delete(&mut client.session, id)
+    });
+
+    let err = client
+        .app
+        .gcal_calendar_get(&mut client.session, id)
+        .expect_err("a deleted calendar should not be found");
+    assert!(err.is_not_found(), "{err:?}");
+    assert!(!err.is_retryable(), "{err:?}");
 }
 
 /// Creates a secondary calendar and returns its id.
@@ -977,6 +1002,33 @@ fn events(client: &mut Live, calendar_id: &str, summary: &str) {
         Some("io-gcal test event renamed")
     );
 
+    let err = client
+        .app
+        .gcal_event_update(
+            &mut client.session,
+            calendar_id,
+            &event_id,
+            &replacement,
+            &Default::default(),
+            patched.etag.as_deref(),
+        )
+        .expect_err("an update guarded by a stale etag should be refused");
+    assert!(err.is_precondition_failed(), "{err:?}");
+    assert!(!err.is_retryable(), "{err:?}");
+
+    let err = client
+        .app
+        .gcal_event_get(
+            &mut client.session,
+            calendar_id,
+            "iogcalmissing0",
+            None,
+            None,
+        )
+        .expect_err("an event id the calendar never held should not be found");
+    assert!(err.is_not_found(), "{err:?}");
+    assert!(!err.is_retryable(), "{err:?}");
+
     let ical_uid = format!("{summary}@pimalaya.org");
     let imported = retry("event import", || {
         client.app.gcal_event_import(
@@ -1082,6 +1134,22 @@ fn events(client: &mut Live, calendar_id: &str, summary: &str) {
         .find(|event| event.id.as_deref() == Some(event_id.as_str()))
         .expect("the incremental listing reports the deleted event");
     assert_eq!(deleted.status, Some(GcalEventStatus::Cancelled));
+
+    let err = client
+        .app
+        .gcal_event_list(
+            &mut client.session,
+            calendar_id,
+            &GcalEventListParams {
+                sync_token: Some("io-gcal-garbage"),
+                ..Default::default()
+            },
+        )
+        .expect_err("a garbage sync token should be refused");
+    let status = err.status().expect("a refusal carries its status");
+    assert!(matches!(status, 400 | 410), "{err:?}");
+    assert_eq!(err.is_sync_token_expired(), status == 410, "{err:?}");
+    assert!(!err.is_retryable(), "{err:?}");
 }
 
 /// Moves an event from one calendar the run owns to the other.
@@ -1228,12 +1296,23 @@ fn sharing(client: &mut Live, calendar_id: &str) {
     });
     assert_eq!(updated.role, Some(GcalAccessRole::Reader));
 
-    if let Err(err) = client
-        .app
-        .gcal_acl_rule_delete(&mut client.session, calendar_id, &rule_id)
-    {
-        report_leftover("acl rule", &rule_id, &err);
-    }
+    retry("acl rule delete", || {
+        client
+            .app
+            .gcal_acl_rule_delete(&mut client.session, calendar_id, &rule_id)
+    });
+    let rules = retry("acl rules list", || {
+        client
+            .app
+            .gcal_acl_rule_list(&mut client.session, calendar_id, &Default::default())
+    });
+    assert!(
+        rules
+            .items
+            .iter()
+            .all(|rule| rule.id.as_deref() != Some(rule_id.as_str())),
+        "a deleted rule should leave the listing"
+    );
 }
 
 /// Asks for the busy periods of the calendar the run created.

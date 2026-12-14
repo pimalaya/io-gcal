@@ -1,7 +1,7 @@
 //! # Calendar list
 //!
-//! Offline coverage of the calendar list (`calendarList`): the seven
-//! methods, the colour format switch and the entry representation.
+//! The calendar list (`calendarList`), each coroutine driven by hand: the
+//! seven methods, the colour format switch and the entries they read.
 
 mod scripted;
 
@@ -9,10 +9,7 @@ use io_gcal::v3::{
     rest::{
         acl::GcalAccessRole,
         calendar_list::{
-            GcalCalendarListEntry, GcalCalendarNotification, GcalCalendarNotificationSettings,
-            GcalCalendarNotificationType,
-            delete::gcal_calendar_list_entry_delete,
-            get::gcal_calendar_list_entry_get,
+            GcalCalendarListEntry, GcalCalendarNotificationType,
             insert::gcal_calendar_list_entry_insert,
             list::{GcalCalendarListEntryListParams, gcal_calendar_list_entry_list},
             patch::gcal_calendar_list_entry_patch,
@@ -20,7 +17,6 @@ use io_gcal::v3::{
             watch::gcal_calendar_list_entry_watch,
         },
         channels::{GcalChannel, GcalChannelType},
-        events::GcalEventReminderMethod,
     },
     send::GcalSendError,
 };
@@ -81,21 +77,6 @@ fn lists_the_calendar_list() {
 }
 
 #[test]
-fn lists_the_calendar_list_without_any_parameter() {
-    let (request, ret) = exchange(
-        gcal_calendar_list_entry_list(IO, &auth(), &Default::default()),
-        &json_response("200 OK", "{}"),
-    );
-
-    ret.unwrap();
-
-    assert_eq!(
-        request_line(&request),
-        "GET /calendar/v3/users/me/calendarList"
-    );
-}
-
-#[test]
 fn reports_the_entries_an_incremental_listing_deleted() {
     let body = r#"{"items":[{"id":"gone@example.org","deleted":true}]}"#;
     let params = GcalCalendarListEntryListParams {
@@ -109,46 +90,6 @@ fn reports_the_entries_an_incremental_listing_deleted() {
     let out = ret.unwrap();
 
     assert_eq!(out.items[0].deleted, Some(true));
-}
-
-#[test]
-fn gets_an_entry() {
-    let (request, ret) = exchange(
-        gcal_calendar_list_entry_get(IO, &auth(), "primary"),
-        &json_response("200 OK", ENTRY),
-    );
-    let out = ret.unwrap();
-
-    assert_eq!(out.primary, Some(true));
-    assert_eq!(out.background_color.as_deref(), Some("#0088aa"));
-
-    assert_eq!(
-        request_line(&request),
-        "GET /calendar/v3/users/me/calendarList/primary"
-    );
-}
-
-#[test]
-fn inserts_an_entry() {
-    let entry = GcalCalendarListEntry {
-        id: Some(String::from("cal-1@group.calendar.google.com")),
-        ..Default::default()
-    };
-    let (request, ret) = exchange(
-        gcal_calendar_list_entry_insert(IO, &auth(), &entry, None),
-        &json_response("200 OK", ENTRY),
-    );
-
-    ret.unwrap();
-
-    assert_eq!(
-        request_line(&request),
-        "POST /calendar/v3/users/me/calendarList"
-    );
-    assert_eq!(
-        request_body(&request),
-        r#"{"id":"cal-1@group.calendar.google.com"}"#
-    );
 }
 
 #[test]
@@ -250,21 +191,6 @@ fn patches_an_entry_with_explicit_colours() {
 }
 
 #[test]
-fn deletes_an_entry() {
-    let (request, ret) = exchange(
-        gcal_calendar_list_entry_delete(IO, &auth(), "cal-1"),
-        &empty_response("204 No Content"),
-    );
-
-    ret.unwrap();
-
-    assert_eq!(
-        request_line(&request),
-        "DELETE /calendar/v3/users/me/calendarList/cal-1"
-    );
-}
-
-#[test]
 fn watches_the_calendar_list() {
     let channel = GcalChannel {
         id: Some(String::from("chan-1")),
@@ -289,58 +215,6 @@ fn watches_the_calendar_list() {
         "got: {request}"
     );
     assert_query(&request, "showHidden=true");
-}
-
-#[test]
-fn round_trips_the_notification_settings_of_an_entry() {
-    let entry = GcalCalendarListEntry {
-        id: Some(String::from("cal-1")),
-        notification_settings: Some(GcalCalendarNotificationSettings {
-            notifications: vec![GcalCalendarNotification {
-                notification_type: Some(GcalCalendarNotificationType::Agenda),
-                method: Some(GcalEventReminderMethod::Email),
-            }],
-        }),
-        ..Default::default()
-    };
-
-    let json = serde_json::to_string(&entry).unwrap();
-    assert!(
-        json.contains(r#""notifications":[{"type":"agenda","method":"email"}]"#),
-        "got: {json}"
-    );
-
-    let reparsed: GcalCalendarListEntry = serde_json::from_str(&json).unwrap();
-    assert_eq!(entry, reparsed);
-}
-
-#[test]
-fn spells_out_every_notification_type() {
-    let types = [
-        ("eventCreation", GcalCalendarNotificationType::EventCreation),
-        ("eventChange", GcalCalendarNotificationType::EventChange),
-        (
-            "eventCancellation",
-            GcalCalendarNotificationType::EventCancellation,
-        ),
-        ("eventResponse", GcalCalendarNotificationType::EventResponse),
-        ("agenda", GcalCalendarNotificationType::Agenda),
-    ];
-
-    for (wire, notification_type) in types {
-        let json = format!(r#""{wire}""#);
-        assert_eq!(serde_json::to_string(&notification_type).unwrap(), json);
-        assert_eq!(
-            serde_json::from_str::<GcalCalendarNotificationType>(&json).unwrap(),
-            notification_type,
-            "{wire}"
-        );
-    }
-}
-
-#[test]
-fn keeps_a_notification_type_it_does_not_know() {
-    assert_keeps_unknown::<GcalCalendarNotificationType>();
 }
 
 #[test]

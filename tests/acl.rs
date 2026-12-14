@@ -1,7 +1,7 @@
 //! # Access control rules
 //!
-//! Offline coverage of the access control rules (`acl`): the seven
-//! methods, their query parameters and the rule representation.
+//! The access control rules (`acl`), each coroutine driven by hand: the
+//! seven methods and their query parameters.
 
 mod scripted;
 
@@ -9,7 +9,6 @@ use io_gcal::v3::rest::{
     acl::{
         GcalAccessRole, GcalAclRule, GcalAclScope, GcalAclScopeType,
         delete::gcal_acl_rule_delete,
-        get::gcal_acl_rule_get,
         insert::gcal_acl_rule_insert,
         list::{GcalAclRuleListParams, gcal_acl_rule_list},
         patch::gcal_acl_rule_patch,
@@ -89,66 +88,6 @@ fn lists_the_rules_without_any_parameter() {
     // NOTE: a false flag stays off the wire entirely rather than being
     // sent as `showDeleted=false`, which some methods reject.
     assert_no_query(&request, "showDeleted");
-}
-
-#[test]
-fn escapes_the_calendar_id_of_a_listing() {
-    let (request, ret) = exchange(
-        gcal_acl_rule_list(
-            IO,
-            &auth(),
-            "team@group.calendar.google.com",
-            &Default::default(),
-        ),
-        &json_response("200 OK", "{}"),
-    );
-
-    ret.unwrap();
-
-    assert_eq!(
-        request_line(&request),
-        "GET /calendar/v3/calendars/team@group.calendar.google.com/acl"
-    );
-}
-
-#[test]
-fn gets_a_rule() {
-    let (request, ret) = exchange(
-        gcal_acl_rule_get(IO, &auth(), "primary", "user:jane@example.org"),
-        &json_response("200 OK", RULE),
-    );
-    let out = ret.unwrap();
-
-    assert_eq!(out.id.as_deref(), Some("user:jane@example.org"));
-    assert_eq!(out.etag.as_deref(), Some("\"tag-1\""));
-
-    assert_eq!(
-        request_line(&request),
-        "GET /calendar/v3/calendars/primary/acl/user:jane@example.org"
-    );
-}
-
-#[test]
-fn inserts_a_rule() {
-    let (request, ret) = exchange(
-        gcal_acl_rule_insert(IO, &auth(), "primary", &rule(), None),
-        &json_response("200 OK", RULE),
-    );
-
-    ret.unwrap();
-
-    assert_eq!(
-        request_line(&request),
-        "POST /calendar/v3/calendars/primary/acl"
-    );
-    assert!(
-        request.contains("Content-Type: application/json"),
-        "got: {request}"
-    );
-    assert_eq!(
-        request_body(&request),
-        r#"{"scope":{"type":"user","value":"jane@example.org"},"role":"reader"}"#
-    );
 }
 
 #[test]
@@ -284,59 +223,4 @@ fn watches_the_rules_of_a_calendar() {
         request_body(&request).contains(r#""type":"web_hook""#),
         "got: {request}"
     );
-}
-
-#[test]
-fn spells_out_every_access_role() {
-    let roles = [
-        ("none", GcalAccessRole::None),
-        ("freeBusyReader", GcalAccessRole::FreeBusyReader),
-        ("reader", GcalAccessRole::Reader),
-        (
-            "writerWithoutPrivateAccess",
-            GcalAccessRole::WriterWithoutPrivateAccess,
-        ),
-        ("writer", GcalAccessRole::Writer),
-        ("owner", GcalAccessRole::Owner),
-    ];
-
-    for (wire, role) in roles {
-        let json = format!(r#""{wire}""#);
-        assert_eq!(serde_json::to_string(&role).unwrap(), json);
-        assert_eq!(
-            serde_json::from_str::<GcalAccessRole>(&json).unwrap(),
-            role,
-            "{wire}"
-        );
-    }
-}
-
-#[test]
-fn spells_out_every_scope_type() {
-    let types = [
-        ("default", GcalAclScopeType::Default),
-        ("user", GcalAclScopeType::User),
-        ("group", GcalAclScopeType::Group),
-        ("domain", GcalAclScopeType::Domain),
-    ];
-
-    for (wire, scope_type) in types {
-        let json = format!(r#""{wire}""#);
-        assert_eq!(serde_json::to_string(&scope_type).unwrap(), json);
-        assert_eq!(
-            serde_json::from_str::<GcalAclScopeType>(&json).unwrap(),
-            scope_type,
-            "{wire}"
-        );
-    }
-}
-
-#[test]
-fn keeps_an_access_role_it_does_not_know() {
-    assert_keeps_unknown::<GcalAccessRole>();
-}
-
-#[test]
-fn keeps_a_scope_type_it_does_not_know() {
-    assert_keeps_unknown::<GcalAclScopeType>();
 }

@@ -9,10 +9,11 @@
 //! `app!`, a net module among its modules, and calls the commands on it.
 //!
 //! ```rust,ignore
+//! use io_free::app;
 //! use io_gcal::v3::client::{GcalRun, GcalSession};
 //! use secrecy::SecretString;
 //!
-//! io_free::app! {
+//! app! {
 //!     net: io_net_std;
 //! }
 //!
@@ -27,6 +28,7 @@ use io_free::{
     buffer::ReadBufferNone,
     io::Io,
     pump::{Pump, PumpState},
+    run_traits,
 };
 use io_http::{coroutine::Http, layer::HttpLayer};
 use io_net::{NetIo, connect::NetProfile};
@@ -164,7 +166,7 @@ impl GcalSession {
     }
 }
 
-io_free::run_traits! {
+run_traits! {
     /// The Google Calendar commands, run blocking on a catalogue.
     ///
     /// Each command runs one coroutine through [`GcalSession::run`].
@@ -672,5 +674,24 @@ io_free::run_traits! {
         session.run(io, async move |http, auth| {
             gcal_channel_stop(http, auth, channel).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+
+    use secrecy::SecretString;
+
+    use crate::v3::client::GcalSession;
+
+    /// The `Debug` of a session shows no credential.
+    #[test]
+    fn session_debug_hides_its_credential() {
+        let session = GcalSession::new(SecretString::from("Bearer fake-token"));
+        let debug = format!("{session:?}");
+
+        assert!(debug.contains("GcalSession"), "got: {debug}");
+        assert!(!debug.contains("fake-token"), "got: {debug}");
     }
 }

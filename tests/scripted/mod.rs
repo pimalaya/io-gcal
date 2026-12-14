@@ -1,31 +1,27 @@
-//! # Scripted hosts
+//! # Hand driver
 //!
-//! Two hosts running the coroutines with no network. [`script`] answers
-//! each request of a coroutine over io-http's [`Http`] with the next
-//! canned reply, of the same kind, and keeps the requests for the test to
-//! look at. [`exchange`] runs one inside io-http's real layer on a test
-//! catalogue over the canned net module of [`net`], and returns the
-//! request as written on the wire with the coroutine's output, so that
-//! the suites assert on the exact bytes a host sends; [`refused`] gives
-//! the output of a coroutine failing before it asks anything.
+//! Runs the coroutines with no network, each driven by hand. [`script`]
+//! answers each request of a coroutine over io-http's [`Http`] with the
+//! next canned reply, of the same kind, and keeps the requests for the test
+//! to look at; [`exchange`] answers its one request with a canned
+//! response and returns that request as io-http's serialiser writes it,
+//! with the coroutine's output, so that the suites assert on the exact
+//! bytes a host sends; [`refused`] gives the output of a coroutine failing
+//! before it asks anything. No socket, peer or host module takes part.
 //!
 //! Each suite compiles this module on its own and uses a subset of it.
 
 #![allow(dead_code)]
 
-pub mod net;
-
 use core::{fmt::Debug, future::Future, pin::pin};
 
 use io_free::{
-    buffer::{ReadBufferNone, ReadBuffers},
+    buffer::ReadBufferNone,
     io::Io,
     pump::{Pump, PumpState},
-    run::Run as _,
 };
 use io_http::{
     coroutine::{Http, HttpOutput, HttpRedirectDecideParams, HttpSendError, HttpYield},
-    layer::{HttpLayer, http_layer},
     rfc9110::{request::HttpRequest, response::HttpResponse, status::HttpStatusCode},
 };
 use secrecy::SecretString;
@@ -33,20 +29,6 @@ use serde::{Serialize, de::DeserializeOwned};
 
 /// The vocabulary token the tests run the coroutines with.
 pub const IO: Io<Http> = Io::new();
-
-/// A blocking catalogue over the canned net module.
-pub mod blocking {
-    io_free::app! {
-        net: crate::scripted::net;
-    }
-}
-
-/// An asynchronous catalogue over the canned net module.
-pub mod futures {
-    io_free::app_async! {
-        net: crate::scripted::net;
-    }
-}
 
 /// What a scripted run gave.
 pub struct Run<T> {
@@ -93,96 +75,59 @@ pub fn auth() -> SecretString {
     SecretString::from("Bearer fake-token")
 }
 
-/// Serializes an HTTP/1.1 response: the given status line, the extra
-/// headers, a correct `Content-Length` and the body.
-pub fn http_response(status: &str, extra: &[(&str, &str)], body: &str) -> Vec<u8> {
-    let mut out = format!("HTTP/1.1 {status}\r\n");
+/// A response of `status` (its code then its reason, such as `200 OK`)
+/// carrying the extra headers and the body.
+pub fn http_response(status: &str, extra: &[(&str, &str)], body: &str) -> HttpResponse {
+    let code = status.split(' ').next().unwrap_or_default();
 
-    for (name, value) in extra {
-        out.push_str(&format!("{name}: {value}\r\n"));
+    HttpResponse {
+        status: HttpStatusCode(code.parse().expect("status code")),
+        version: "HTTP/1.1".into(),
+        headers: extra
+            .iter()
+            .map(|(name, value)| (name.to_lowercase(), String::from(*value)))
+            .collect(),
+        body: body.as_bytes().to_vec(),
     }
-
-    out.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
-    out.into_bytes()
 }
 
-/// Shortcut for a JSON [`http_response`] on a reusable connection.
-pub fn json_response(status: &str, body: &str) -> Vec<u8> {
-    http_response(
-        status,
-        &[
-            ("Connection", "keep-alive"),
-            ("Content-Type", "application/json"),
-        ],
-        body,
-    )
+/// Shortcut for a JSON [`http_response`].
+pub fn json_response(status: &str, body: &str) -> HttpResponse {
+    http_response(status, &[("Content-Type", "application/json")], body)
 }
 
-/// Shortcut for a bodiless [`http_response`], as returned by the
-/// delete, clear and stop methods.
-pub fn empty_response(status: &str) -> Vec<u8> {
-    http_response(status, &[("Connection", "keep-alive")], "")
+/// Shortcut for a bodiless [`http_response`], as the delete methods are
+/// answered.
+pub fn empty_response(status: &str) -> HttpResponse {
+    http_response(status, &[], "")
 }
 
-/// Runs a whole exchange inside io-http's layer: returns the request as
-/// written on the wire, then the output the canned `reply` produces.
+/// Drives `coroutine` by hand, its one request answered with `reply`:
+/// returns the request asked, as io-http's serialiser writes it (empty
+/// when the coroutine asks nothing), then its output.
 ///
-/// The request keeps its original casing, since the query keys the
-/// Calendar API expects are camelCase and the assertions are about
-/// exactly that.
-pub fn exchange<F: Future>(coroutine: F, reply: &[u8]) -> (String, F::Output) {
-    let (output, written) = layered(coroutine, &[reply]);
-    let request = String::from_utf8_lossy(&written).into_owned();
-    (request, output)
-}
+/// The request keeps its original casing, since the query keys the API
+/// expects are camelCase and the assertions are about exactly that.
+pub fn exchange<F: Future>(coroutine: F, reply: &HttpResponse) -> (String, F::Output) {
+    let coroutine = pin!(coroutine);
+    let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBufferNone::default());
+    let mut request = None;
 
-/// Runs `coroutine` inside io-http's layer on a blocking catalogue whose
-/// net module hands the canned `reads` in order, then the end of the
-/// stream; gives the output and the bytes written.
-///
-/// The layer probes no idle connection, so the reads go to whichever
-/// exchange asks next.
-pub fn layered<F: Future>(coroutine: F, reads: &[&[u8]]) -> (F::Output, Vec<u8>) {
-    let mut app = blocking::App::new(&());
-    app.buffers = ReadBuffers::new(64, 64 * 1024 * 1024);
-    let responses = reads.iter().map(|read| read.to_vec());
-    app.modules.net.responses.extend(responses);
+    let output = loop {
+        match pump.resume() {
+            PumpState::Yielded {
+                request: HttpYield::Send(params),
+                answer,
+            } if request.is_none() => {
+                request = Some(wire(&params.request));
+                answer.reply(HttpOutput::Send(Ok(reply.clone())));
+            }
+            PumpState::Yielded { request: ask, .. } => panic!("unexpected {}", name(&ask)),
+            PumpState::Complete(output) => break output,
+        }
+    };
 
-    let mut layer = HttpLayer::default();
-    layer.probe = false;
-
-    let output = app.run(|io| async move {
-        let inner = pin!(coroutine);
-        http_layer(io, inner, &mut layer).await
-    });
-
-    (output, app.modules.net.written)
-}
-
-/// Splits the bytes a catalogue wrote into its requests: each head up to
-/// its blank line, then as many body bytes as its `Content-Length` says.
-pub fn split_requests(written: &[u8]) -> Vec<String> {
-    let mut written = String::from_utf8_lossy(written).into_owned();
-    let mut requests = Vec::new();
-
-    while let Some(at) = written.find("\r\n\r\n") {
-        let head = &written[..at];
-        let len = head
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                let name = name.eq_ignore_ascii_case("content-length");
-                name.then(|| value.trim().parse::<usize>().unwrap())
-            })
-            .unwrap_or_default();
-
-        let end = (at + 4 + len).min(written.len());
-        let rest = written.split_off(end);
-        requests.push(written);
-        written = rest;
-    }
-
-    requests
+    (request.unwrap_or_default(), output)
 }
 
 /// The output of `coroutine` when it completes before asking anything,

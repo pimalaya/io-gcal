@@ -180,3 +180,71 @@ pub enum GcalCalendarNotificationType {
     #[serde(untagged)]
     Unknown(String),
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{format, string::String, vec};
+
+    use serde_json::{from_str, to_string};
+
+    use crate::v3::rest::{
+        calendar_list::{
+            GcalCalendarListEntry, GcalCalendarNotification, GcalCalendarNotificationSettings,
+            GcalCalendarNotificationType,
+        },
+        events::GcalEventReminderMethod,
+        tests::assert_keeps_unknown,
+    };
+
+    #[test]
+    fn round_trips_the_notification_settings_of_an_entry() {
+        let entry = GcalCalendarListEntry {
+            id: Some(String::from("cal-1")),
+            notification_settings: Some(GcalCalendarNotificationSettings {
+                notifications: vec![GcalCalendarNotification {
+                    notification_type: Some(GcalCalendarNotificationType::Agenda),
+                    method: Some(GcalEventReminderMethod::Email),
+                }],
+            }),
+            ..Default::default()
+        };
+
+        let json = to_string(&entry).unwrap();
+        assert!(
+            json.contains(r#""notifications":[{"type":"agenda","method":"email"}]"#),
+            "got: {json}"
+        );
+
+        let reparsed: GcalCalendarListEntry = from_str(&json).unwrap();
+        assert_eq!(entry, reparsed);
+    }
+
+    #[test]
+    fn spells_out_every_notification_type() {
+        let types = [
+            ("eventCreation", GcalCalendarNotificationType::EventCreation),
+            ("eventChange", GcalCalendarNotificationType::EventChange),
+            (
+                "eventCancellation",
+                GcalCalendarNotificationType::EventCancellation,
+            ),
+            ("eventResponse", GcalCalendarNotificationType::EventResponse),
+            ("agenda", GcalCalendarNotificationType::Agenda),
+        ];
+
+        for (wire, notification_type) in types {
+            let json = format!(r#""{wire}""#);
+            assert_eq!(to_string(&notification_type).unwrap(), json);
+            assert_eq!(
+                from_str::<GcalCalendarNotificationType>(&json).unwrap(),
+                notification_type,
+                "{wire}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_a_notification_type_it_does_not_know() {
+        assert_keeps_unknown::<GcalCalendarNotificationType>();
+    }
+}

@@ -127,3 +127,66 @@ pub enum GcalAccessRole {
     #[serde(untagged)]
     Unknown(String),
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+
+    use serde_json::{from_str, to_string};
+
+    use crate::v3::rest::{
+        acl::{GcalAccessRole, GcalAclScopeType},
+        tests::assert_keeps_unknown,
+    };
+
+    #[test]
+    fn spells_out_every_access_role() {
+        let roles = [
+            ("none", GcalAccessRole::None),
+            ("freeBusyReader", GcalAccessRole::FreeBusyReader),
+            ("reader", GcalAccessRole::Reader),
+            (
+                "writerWithoutPrivateAccess",
+                GcalAccessRole::WriterWithoutPrivateAccess,
+            ),
+            ("writer", GcalAccessRole::Writer),
+            ("owner", GcalAccessRole::Owner),
+        ];
+
+        for (wire, role) in roles {
+            let json = format!(r#""{wire}""#);
+            assert_eq!(to_string(&role).unwrap(), json);
+            assert_eq!(from_str::<GcalAccessRole>(&json).unwrap(), role, "{wire}");
+        }
+    }
+
+    #[test]
+    fn spells_out_every_scope_type() {
+        let types = [
+            ("default", GcalAclScopeType::Default),
+            ("user", GcalAclScopeType::User),
+            ("group", GcalAclScopeType::Group),
+            ("domain", GcalAclScopeType::Domain),
+        ];
+
+        for (wire, scope_type) in types {
+            let json = format!(r#""{wire}""#);
+            assert_eq!(to_string(&scope_type).unwrap(), json);
+            assert_eq!(
+                from_str::<GcalAclScopeType>(&json).unwrap(),
+                scope_type,
+                "{wire}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_an_access_role_it_does_not_know() {
+        assert_keeps_unknown::<GcalAccessRole>();
+    }
+
+    #[test]
+    fn keeps_a_scope_type_it_does_not_know() {
+        assert_keeps_unknown::<GcalAclScopeType>();
+    }
+}

@@ -45,18 +45,6 @@ fn lists_the_settings() {
 }
 
 #[test]
-fn lists_the_settings_without_any_parameter() {
-    let (request, ret) = exchange(
-        gcal_setting_list(IO, &auth(), &Default::default()),
-        &json_response("200 OK", "{}"),
-    );
-
-    ret.unwrap();
-
-    assert_eq!(request_line(&request), "GET /calendar/v3/users/me/settings");
-}
-
-#[test]
 fn gets_a_setting() {
     let response = r#"{"kind":"calendar#setting","id":"timezone","value":"Europe/Paris"}"#;
     let (request, ret) = exchange(

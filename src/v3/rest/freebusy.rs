@@ -118,3 +118,26 @@ pub struct GcalError {
     #[serde(default)]
     pub reason: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{string::String, vec};
+
+    use serde_json::from_str;
+
+    use crate::v3::rest::freebusy::GcalFreeBusyResponse;
+
+    #[test]
+    fn parses_the_per_calendar_and_per_group_errors() {
+        let body = r#"{"calendars":{"missing@example.org":{"busy":[],"errors":[{"domain":"calendar","reason":"notFound"}]}},"groups":{"team@example.org":{"calendars":["a@example.org"],"errors":[{"domain":"calendar","reason":"groupTooBig"}]}}}"#;
+        let response: GcalFreeBusyResponse = from_str(body).unwrap();
+
+        let calendar = &response.calendars["missing@example.org"];
+        assert!(calendar.busy.is_empty());
+        assert_eq!(calendar.errors[0].reason.as_deref(), Some("notFound"));
+
+        let group = &response.groups["team@example.org"];
+        assert_eq!(group.calendars, vec![String::from("a@example.org")]);
+        assert_eq!(group.errors[0].reason.as_deref(), Some("groupTooBig"));
+    }
+}

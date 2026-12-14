@@ -28,7 +28,7 @@ cargo build --features ical                          # plus the iCalendar projec
 
 ## Tests
 
-The default suite is fully offline: every coroutine runs against a scripted host or inside io-http's real layer over a canned HTTP response, so no network access nor OAuth token is required.
+The default suite is fully offline: unit tests in src/, and the coroutines driven by hand in tests/ against canned HTTP responses, so no network access nor OAuth token is required.
 
 ```sh
 cargo test --all-features
@@ -38,14 +38,16 @@ The suites under tests/ mirror the source tree, one file per resource plus the c
 
 | Suite               | What it covers                                                                                     |
 |---------------------|-----------------------------------------------------------------------------------------------------|
-| tests/common/mod.rs | The scripted-coroutine harness: canned responses in, request bytes and terminal value out            |
+| tests/scripted/mod.rs | The hand driver: canned responses in, the request asked and the terminal value out |
 | tests/send.rs       | The exchange: the authorized request, the error envelope, the redirect refusal, what is worth sending again, a refused query parameter |
 | tests/paths.rs      | The request path: every id one encoded segment, an id naming no segment refused                      |
-| tests/acl.rs, calendar_list.rs, calendars.rs, channels.rs, colors.rs, events.rs, freebusy.rs, settings.rs | One file per resource: every method's request line, query parameters, body and parsed response, plus the validation each constructor applies and the wire spelling of every enum |
-| tests/client.rs     | The client trait pair over a scripted implementor, its error paths and the std client's `Debug`     |
+| tests/acl.rs, calendar_list.rs, calendars.rs, channels.rs, events.rs, freebusy.rs, settings.rs | One file per resource: every method's request line, query parameters, body and parsed response, plus the validation each constructor applies |
+| tests/client.rs     | `GcalSession::run` driven by hand over io-net's vocabulary, the `Send` check, how a host failure reads |
 | tests/google.rs     | The live tests, ignored by default                                                                   |
 
-A test asserts on the request as written on the wire, since the query keys are camelCase and a silent rename is exactly the kind of regression the offline suite exists to catch.
+The serde of the resources and enums, the `Debug` redactions, the error envelope and the iCalendar bridge are unit tests in src/, in the module closing the file of each item (src/v3/rest/events/ical/tests.rs for the bridge).
+
+A test asserts on the request as io-http's serialiser writes it, since the query keys are camelCase and a silent rename is exactly the kind of regression the offline suite exists to catch.
 
 tests/google.rs holds two ignored end-to-end tests against the live Calendar API, both needing a `GCAL_ACCESS_TOKEN` environment variable (or a service account key, see below). `account` only reads and is satisfied by the https://www.googleapis.com/auth/calendar.readonly scope; `calendar` walks the whole CRUD surface on a throwaway secondary calendar, needs the https://www.googleapis.com/auth/calendar scope, and deletes that calendar however the run ends:
 

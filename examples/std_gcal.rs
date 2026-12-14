@@ -18,6 +18,7 @@
 
 use std::{env, sync::Arc};
 
+use io_free::app;
 use io_gcal::v3::{
     client::{GcalRun, GcalSession},
     rest::events::list::GcalEventListParams,
@@ -25,7 +26,7 @@ use io_gcal::v3::{
 use io_net_std::view::NetView;
 use secrecy::SecretString;
 
-io_free::app! {
+app! {
     net: io_net_std;
     env: io_env_std;
 }

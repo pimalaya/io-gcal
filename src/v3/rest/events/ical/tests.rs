@@ -1,22 +1,32 @@
-//! # iCalendar bridge
-//!
-//! The projection of an event onto a VEVENT and back, its stash, zones,
-//! conferences, reminders and series, through the public API.
+use alloc::{
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
-#![cfg(feature = "ical")]
+use ical::{
+    recur::instant::IcalRecurTimeline,
+    tree::cst::{IcalCst, IcalItem},
+    tzdb,
+};
+use jiff::Timestamp;
 
-use ical::{recur::instant::IcalRecurTimeline, tree::cst::IcalCst, tzdb};
-use io_gcal::v3::rest::{
+use crate::v3::rest::{
     calendars::GcalConferenceSolutionType,
     events::{
         GcalConferenceData, GcalEntryPoint, GcalEntryPointType, GcalEvent,
-        GcalEventAttendeeResponseStatus, GcalEventDateTime, GcalEventReminder,
-        GcalEventReminderMethod, GcalEventReminders, GcalEventStatus, GcalEventTransparency,
-        GcalEventVisibility,
-        ical::{GcalEventIcalError, GcalEventSeries},
+        GcalEventAttendeeResponseStatus, GcalEventDateTime, GcalEventExtendedProperties,
+        GcalEventReminder, GcalEventReminderMethod, GcalEventReminders, GcalEventStatus,
+        GcalEventTransparency, GcalEventVisibility,
+        ical::{
+            CALENDAR_STASH_PREFIX, EVENT_STASH_PREFIX, GcalEventIcalError, GcalEventSeries,
+            MAX_STASH_CHUNK, MAX_STASH_TOTAL, instant, is_named, lead_minutes,
+        },
     },
 };
-use jiff::Timestamp;
+
 /// One of every managed shape, plus a property (CATEGORIES) and a
 /// component (VLOCATION) no Google field models.
 const CALENDAR: &str = concat!(
@@ -53,6 +63,739 @@ const CALENDAR: &str = concat!(
     "END:VCALENDAR\r\n",
 );
 
+fn event() -> GcalEvent {
+    GcalEvent::from_ical(CALENDAR.as_bytes()).unwrap()
+}
+
+#[test]
+fn the_remainder_is_stashed_and_spliced_back_verbatim() {
+    let event = event();
+    let private = &event.extended_properties.as_ref().unwrap().private;
+
+    let stashed_event = private[&format!("{EVENT_STASH_PREFIX}0")].clone();
+    assert!(stashed_event.contains("CATEGORIES:work,daily"));
+    assert!(stashed_event.contains("BEGIN:VLOCATION"));
+
+    // NOTE: the calendar-level remainder rides its own key family,
+    // so a property that cannot live inside a VEVENT goes back
+    // where it came from.
+    let stashed_calendar = private[&format!("{CALENDAR_STASH_PREFIX}0")].clone();
+    assert_eq!(stashed_calendar, "X-WR-CALNAME:Work");
+
+    let ical = event.to_ical();
+    assert!(ical.contains("CATEGORIES:work,daily\r\n"));
+    assert!(ical.contains("BEGIN:VLOCATION\r\nUID:room-2\r\nNAME:Room 2\r\nEND:VLOCATION\r\n"));
+
+    let calname = ical.find("X-WR-CALNAME:Work").unwrap();
+    assert!(calname > ical.find("END:VEVENT").unwrap());
+    assert!(calname < ical.find("END:VCALENDAR").unwrap());
+
+    assert_eq!(
+        GcalEvent::from_ical(ical.as_bytes())
+            .unwrap()
+            .extended_properties,
+        event.extended_properties
+    );
+}
+
+/// An IANA name the database knows costs no extended property, the
+/// projection minting its definition again on every read. A zone of
+/// its own invention could never be rebuilt, so it rides the stash.
+#[test]
+fn a_definition_is_stashed_only_when_nothing_could_rebuild_it() {
+    let known = CALENDAR.replace(
+        "BEGIN:VEVENT\r\n",
+        concat!(
+            "BEGIN:VTIMEZONE\r\n",
+            "TZID:America/New_York\r\n",
+            "BEGIN:STANDARD\r\n",
+            "DTSTART:20071104T020000\r\n",
+            "TZOFFSETFROM:-0400\r\n",
+            "TZOFFSETTO:-0500\r\n",
+            "END:STANDARD\r\n",
+            "END:VTIMEZONE\r\n",
+            "BEGIN:VEVENT\r\n",
+        ),
+    );
+
+    let event = GcalEvent::from_ical(known.as_bytes()).unwrap();
+    let private = &event.extended_properties.as_ref().unwrap().private;
+    let stashed = private[&format!("{CALENDAR_STASH_PREFIX}0")].clone();
+    assert_eq!(stashed, "X-WR-CALNAME:Work");
+
+    let custom = known.replace("America/New_York", "Custom/Zone");
+    let event = GcalEvent::from_ical(custom.as_bytes()).unwrap();
+    let private = &event.extended_properties.as_ref().unwrap().private;
+    let stashed = private[&format!("{CALENDAR_STASH_PREFIX}0")].clone();
+    assert!(stashed.contains("TZID:Custom/Zone"), "{stashed}");
+    assert!(event.to_ical().contains("TZID:Custom/Zone\r\n"));
+}
+
+/// An event stashed before the projection minted zones still holds
+/// a definition under a name the database knows, and rebuilding
+/// alongside it would leave two VTIMEZONE under one TZID.
+#[test]
+fn a_stashed_definition_is_not_doubled_by_a_minted_one() {
+    let event = GcalEvent {
+        start: Some(GcalEventDateTime {
+            date_time: Some(String::from("2024-07-14T12:00:00+02:00")),
+            time_zone: Some(String::from("Europe/Paris")),
+            ..Default::default()
+        }),
+        extended_properties: Some(GcalEventExtendedProperties {
+            private: BTreeMap::from([(
+                format!("{CALENDAR_STASH_PREFIX}0"),
+                String::from(concat!(
+                    "BEGIN:VTIMEZONE\n",
+                    "TZID:Europe/Paris\n",
+                    "BEGIN:STANDARD\n",
+                    "DTSTART:19701025T030000\n",
+                    "TZOFFSETFROM:+0200\n",
+                    "TZOFFSETTO:+0100\n",
+                    "END:STANDARD\n",
+                    "END:VTIMEZONE",
+                )),
+            )]),
+            shared: BTreeMap::new(),
+        }),
+        ..Default::default()
+    };
+
+    let ical = event.to_ical();
+    assert_eq!(ical.matches("TZID:Europe/Paris").count(), 1, "{ical}");
+}
+
+#[test]
+fn a_line_too_long_for_a_chunk_runs_over_the_next_ones() {
+    let long = format!("X-HUGE:{}", "a".repeat(MAX_STASH_CHUNK));
+    let wide = format!("X-WIDE:{}", "b".repeat(MAX_STASH_CHUNK - 8));
+    let calendar = CALENDAR.replace(
+        "CATEGORIES:work,daily\r\n",
+        &format!("{long}\r\n{wide}\r\nCATEGORIES:work,daily\r\n"),
+    );
+
+    let event = GcalEvent::from_ical(calendar.as_bytes()).unwrap();
+    let private = &event.extended_properties.as_ref().unwrap().private;
+    let stash: String = (0..)
+        .map_while(|index| private.get(&format!("{EVENT_STASH_PREFIX}{index}")))
+        .cloned()
+        .collect();
+
+    assert!(stash.contains(&long), "the oversized line was left out");
+    assert!(stash.contains("X-WIDE"));
+    assert!(stash.contains("CATEGORIES:work,daily"));
+
+    assert!(private.len() >= 3);
+    assert!(private.values().all(|chunk| chunk.len() <= MAX_STASH_CHUNK));
+}
+
+#[test]
+fn an_update_keeps_the_zone_so_a_series_does_not_drift() {
+    // NOTE: what the live API returns for a zoned recurring event in
+    // a calendar in UTC: the instant in UTC, the event's zone beside
+    // it. The write must keep the zone, or Google re-expands the
+    // series in UTC and shifts every occurrence after a
+    // daylight-saving change.
+    let mut current = event();
+    current.start = paris("2026-10-20T07:00:00Z");
+    current.end = paris("2026-10-20T07:30:00Z");
+
+    let merged = GcalEvent::from_ical(current.to_ical().as_bytes())
+        .unwrap()
+        .merge(&current);
+
+    for (merged, current) in [(&merged.start, &current.start), (&merged.end, &current.end)] {
+        let (merged, current) = (merged.as_ref().unwrap(), current.as_ref().unwrap());
+        assert_eq!(merged.time_zone.as_deref(), Some("Europe/Paris"));
+        assert_eq!(instant(merged).unwrap(), instant(current).unwrap());
+    }
+
+    // NOTE: a document holding the series as UTC stamps, projected
+    // before boundaries kept their zone, takes it from the server.
+    let stale = event().merge(&current);
+    let start = stale.start.as_ref().unwrap();
+    assert_eq!(start.date_time.as_deref(), Some("2026-08-14T09:00:00Z"));
+    assert_eq!(start.time_zone.as_deref(), Some("Europe/Paris"));
+}
+
+#[test]
+fn a_utc_stamp_keeps_its_instant_in_the_zone_google_names() {
+    // NOTE: what the live API returns from a calendar in UTC: the
+    // instant, the event's zone beside it. Reading the literal time
+    // as that zone's wall time would shift it; reading the instant on
+    // that zone's clock keeps it.
+    let mut event = event();
+    event.start = paris("2026-08-14T09:00:00Z");
+    event.end = paris("2026-08-14T10:00:00Z");
+
+    let ical = event.to_ical();
+    assert!(
+        ical.contains("DTSTART;TZID=Europe/Paris:20260814T110000\r\n"),
+        "{ical}"
+    );
+    assert!(
+        ical.contains("DTEND;TZID=Europe/Paris:20260814T120000\r\n"),
+        "{ical}"
+    );
+
+    let back = GcalEvent::from_ical(ical.as_bytes()).unwrap();
+    let start = back.start.as_ref().unwrap();
+    assert_eq!(start.time_zone.as_deref(), Some("Europe/Paris"));
+    let sent = event.start.as_ref().unwrap();
+    assert_eq!(instant(start).unwrap(), instant(sent).unwrap());
+}
+
+/// A timed boundary in Europe/Paris, its instant spelled `date_time`.
+fn paris(date_time: &str) -> Option<GcalEventDateTime> {
+    Some(GcalEventDateTime {
+        date_time: Some(String::from(date_time)),
+        time_zone: Some(String::from("Europe/Paris")),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn a_merge_keeps_the_provider_only_fields_and_clears_what_the_document_dropped() {
+    let mut current = event();
+    current.color_id = Some(String::from("7"));
+    current.guests_can_modify = Some(true);
+    current.summary = Some(String::from("Old title"));
+    current
+        .extended_properties
+        .as_mut()
+        .unwrap()
+        .private
+        .insert(String::from("other-client.key"), String::from("keep me"));
+
+    let stripped = CALENDAR.replace("LOCATION:Room 2\r\n", "");
+    let merged = GcalEvent::from_ical(stripped.as_bytes())
+        .unwrap()
+        .merge(&current);
+
+    assert_eq!(merged.color_id.as_deref(), Some("7"));
+    assert_eq!(merged.guests_can_modify, Some(true));
+
+    assert_eq!(merged.summary.as_deref(), Some("Stand-up"));
+    assert_eq!(merged.location, None);
+
+    let private = &merged.extended_properties.as_ref().unwrap().private;
+    assert_eq!(
+        private.get("other-client.key").map(String::as_str),
+        Some("keep me")
+    );
+    assert!(private.contains_key(&format!("{EVENT_STASH_PREFIX}0")));
+}
+
+/// A Meet with a video and a phone entry point.
+fn meet() -> GcalConferenceData {
+    GcalConferenceData {
+        entry_points: vec![
+            GcalEntryPoint {
+                entry_point_type: Some(GcalEntryPointType::Video),
+                uri: Some(String::from("https://meet.example.org/abc-defg-hij")),
+                label: Some(String::from("meet.example.org/abc-defg-hij")),
+                ..GcalEntryPoint::default()
+            },
+            GcalEntryPoint {
+                entry_point_type: Some(GcalEntryPointType::Phone),
+                uri: Some(String::from("tel:+33-1-00-00-00-00")),
+                label: Some(String::from("+33 1 00 00 00 00")),
+                pin: Some(String::from("123456")),
+                ..GcalEntryPoint::default()
+            },
+        ],
+        ..GcalConferenceData::default()
+    }
+}
+
+#[test]
+fn a_lead_time_reads_only_the_negative_whole_minute_durations() {
+    assert_eq!(lead_minutes("-PT15M"), Some(15));
+    assert_eq!(lead_minutes("-P1D"), Some(1440));
+    assert_eq!(lead_minutes("-P1DT2H30M"), Some(1590));
+    assert_eq!(lead_minutes("-PT0M"), Some(0));
+
+    assert_eq!(lead_minutes("PT15M"), None);
+    assert_eq!(lead_minutes("-PT90S"), None);
+    assert_eq!(lead_minutes("-P5W"), None);
+    assert_eq!(lead_minutes("-PT15X"), None);
+    assert_eq!(lead_minutes("-PTM"), None);
+}
+
+/// The logical lines of a projected document, its folds resolved.
+fn logical_lines(document: &str) -> Vec<String> {
+    document
+        .replace("\r\n ", "")
+        .split("\r\n")
+        .map(str::to_string)
+        .collect()
+}
+
+/// The stash under `prefix` as it is stored, chunks joined in order.
+fn stored(event: &GcalEvent, prefix: &str) -> String {
+    let private = &event.extended_properties.as_ref().unwrap().private;
+
+    (0..)
+        .map_while(|index| private.get(&format!("{prefix}{index}")))
+        .cloned()
+        .collect()
+}
+
+/// An event whose VEVENT stash is stored as `stash`, in one chunk.
+fn stashing(stash: String) -> GcalEvent {
+    let boundary = |stamp: &str| {
+        Some(GcalEventDateTime {
+            date_time: Some(String::from(stamp)),
+            ..Default::default()
+        })
+    };
+
+    GcalEvent {
+        ical_uid: Some(String::from("stash@example.org")),
+        start: boundary("2026-08-14T09:00:00Z"),
+        end: boundary("2026-08-14T10:00:00Z"),
+        extended_properties: Some(GcalEventExtendedProperties {
+            private: BTreeMap::from([(format!("{EVENT_STASH_PREFIX}0"), stash)]),
+            shared: BTreeMap::new(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_folded_line_is_stashed_whole_and_comes_back_without_a_stray_cr() {
+    let url = format!("URL:https://example.org/{}", "a".repeat(120));
+    let name = format!("NAME:{}", "b".repeat(120));
+
+    // NOTE: the last fold is one a stray CR already slipped into.
+    for fold in ["\r\n ", "\r\n\t", "\n ", "\r\r\n "] {
+        let folded = |line: &str| format!("{}{fold}{}\r\n", &line[..70], &line[70..]);
+        let calendar = CALENDAR
+            .replace("CATEGORIES:work,daily\r\n", &folded(&url))
+            .replace("NAME:Room 2\r\n", &folded(&name));
+
+        let event = GcalEvent::from_ical(calendar.as_bytes()).unwrap();
+        let stash = stored(&event, EVENT_STASH_PREFIX);
+        let lines: Vec<&str> = stash.split('\n').collect();
+        assert!(lines.contains(&url.as_str()), "{fold:?}: {stash:?}");
+        assert!(lines.contains(&name.as_str()), "{fold:?}: {stash:?}");
+
+        let ical = event.to_ical();
+        assert!(!ical.contains("\r\r"), "{fold:?}: {ical:?}");
+
+        let lines = logical_lines(&ical);
+        assert!(lines.contains(&url), "{fold:?}: {ical:?}");
+        assert!(lines.contains(&name), "{fold:?}: {ical:?}");
+
+        let again = GcalEvent::from_ical(ical.as_bytes()).unwrap();
+        assert_eq!(again.extended_properties, event.extended_properties);
+    }
+}
+
+/// A fold was once stored as read, then with one more CR each time
+/// the document came back.
+#[test]
+fn a_stash_stored_with_its_folds_reads_back_whole() {
+    let url = format!("URL:https://example.org/{}", "a".repeat(120));
+
+    for fold in ["\r\n ", "\r\n\t", "\n ", "\r\r\n ", "\r\r\r\n "] {
+        let event = stashing(format!(
+            "CATEGORIES:work\n{}{fold}{}\nBEGIN:VLOCATION\nNAME:Room 2\nEND:VLOCATION",
+            &url[..70],
+            &url[70..],
+        ));
+
+        let ical = event.to_ical();
+        assert!(!ical.contains("\r\r"), "{fold:?}: {ical:?}");
+        assert!(logical_lines(&ical).contains(&url), "{fold:?}: {ical:?}");
+        assert!(
+            ical.contains("CATEGORIES:work\r\nURL:"),
+            "{fold:?}: {ical:?}"
+        );
+        assert!(
+            ical.contains("BEGIN:VLOCATION\r\nNAME:Room 2\r\nEND:VLOCATION\r\nEND:VEVENT\r\n"),
+            "{fold:?}: {ical:?}"
+        );
+    }
+}
+
+/// A stash another writer left unbalanced never closes the VEVENT
+/// early nor leaves a component open.
+#[test]
+fn an_unbalanced_stash_never_breaks_the_document() {
+    let event = stashing(String::from(
+        "END:VEVENT\nCATEGORIES:work\nno content line\nBEGIN:VLOCATION\nNAME:Room 2",
+    ));
+
+    let ical = event.to_ical();
+    assert!(
+        ical.ends_with(concat!(
+            "CATEGORIES:work\r\n",
+            "BEGIN:VLOCATION\r\n",
+            "NAME:Room 2\r\n",
+            "END:VLOCATION\r\n",
+            "END:VEVENT\r\n",
+            "END:VCALENDAR\r\n",
+        )),
+        "{ical}"
+    );
+    assert_eq!(ical.matches("END:VEVENT").count(), 1, "{ical}");
+}
+
+/// A xorshift generator, so every run draws the same cases.
+struct Cases(u64);
+
+impl Cases {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, pool: &[&'a str]) -> &'a str {
+        pool[self.below(pool.len())]
+    }
+
+    /// A content line no Google field models, of any name and width.
+    fn line(&mut self) -> String {
+        const NAMES: &[&str] = &[
+            "CATEGORIES",
+            "COMMENT",
+            "URL",
+            "ATTACH",
+            "GEO",
+            "RESOURCES",
+            "RELATED-TO",
+            "X-APPLE-STRUCTURED-LOCATION",
+        ];
+        const TOKEN: &[&str] = &["A", "Q", "Z", "b", "x", "0", "9", "-"];
+        const PARAMS: &[&str] = &[
+            "LANGUAGE=fr",
+            "FMTTYPE=text/plain",
+            "X-KEY=clé",
+            "X-FLAG",
+            "ALTREP=\"cid:part;one\"",
+            "X-ADDRESS=\"12 rue de l'Été: 東京\"",
+        ];
+        const TEXT: &[&str] = &[
+            "a", "Z", "7", " ", ":", ";", ",", "\\", "\"", "=", "-", "é", "ß", "日", "本", "😀",
+        ];
+
+        let mut line = match self.below(3) {
+            0 => String::from(self.pick(NAMES)),
+            _ => String::from("X-"),
+        };
+
+        if line == "X-" {
+            for _ in 0..=self.below(24) {
+                line.push_str(self.pick(TOKEN));
+            }
+        }
+
+        for _ in 0..self.below(3) {
+            line.push(';');
+            line.push_str(self.pick(PARAMS));
+        }
+
+        line.push(':');
+
+        // NOTE: empty, around the fold limit, up to a chunk wide, or
+        // wider than three.
+        let width = match self.below(5) {
+            0 => self.below(8),
+            1 => 60 + self.below(30),
+            2 => self.below(4000),
+            _ => self.below(900),
+        };
+        let end = line.len() + width;
+
+        while line.len() < end {
+            line.push_str(self.pick(TEXT));
+        }
+
+        line
+    }
+
+    /// Folds a line at any octet, or between characters only.
+    fn fold(&mut self, line: &str, between_characters: bool) -> Vec<u8> {
+        let rate = 2 + self.below(80);
+        let mut wire = Vec::new();
+
+        for (at, byte) in line.bytes().enumerate() {
+            let allowed = at > 0 && (!between_characters || line.is_char_boundary(at));
+
+            if allowed && self.below(rate) == 0 {
+                wire.extend_from_slice(self.pick(&["\r\n ", "\r\n\t", "\n "]).as_bytes());
+            }
+
+            wire.push(byte);
+        }
+
+        wire
+    }
+}
+
+#[test]
+fn any_unmanaged_line_survives_the_round_trip_however_it_is_folded() {
+    let (head, rest) = CALENDAR.split_once("CATEGORIES:work,daily\r\n").unwrap();
+    let (body, tail) = rest.split_once("NAME:Room 2\r\n").unwrap();
+    let mut cases = Cases(0x9e37_79b9_7f4a_7c15);
+
+    for case in 0..500 {
+        // NOTE: the former stash kept a fold as text, so it only
+        // ever held one between two characters.
+        let between_characters = case % 2 == 0;
+
+        let mut lines: Vec<String> = (0..=cases.below(3)).map(|_| cases.line()).collect();
+        let nested = cases.line();
+
+        let mut document = head.as_bytes().to_vec();
+        let mut former = Vec::new();
+
+        for line in &lines {
+            let folded = cases.fold(line, between_characters);
+            document.extend_from_slice(&folded);
+            document.extend_from_slice(b"\r\n");
+            former.push(String::from_utf8_lossy(&folded).into_owned());
+        }
+
+        let folded = cases.fold(&nested, between_characters);
+        document.extend_from_slice(body.as_bytes());
+        document.extend_from_slice(&folded);
+        document.extend_from_slice(b"\r\n");
+        document.extend_from_slice(tail.as_bytes());
+
+        lines.extend([
+            String::from("BEGIN:VLOCATION"),
+            String::from("UID:room-2"),
+            nested,
+            String::from("END:VLOCATION"),
+        ]);
+        former.extend([
+            String::from("BEGIN:VLOCATION"),
+            String::from("UID:room-2"),
+            String::from_utf8_lossy(&folded).replace('\r', ""),
+            String::from("END:VLOCATION"),
+        ]);
+
+        let event = GcalEvent::from_ical(&document).unwrap();
+        assert_eq!(
+            stored(&event, EVENT_STASH_PREFIX),
+            lines.join("\n"),
+            "case {case}"
+        );
+
+        let ical = event.to_ical();
+        assert!(
+            ical.lines().all(|line| line.len() <= 75),
+            "case {case}: {ical:?}"
+        );
+        assert!(
+            !ical.replace("\r\n", "").contains(['\r', '\n']),
+            "case {case}: {ical:?}"
+        );
+
+        let projected = logical_lines(&ical);
+        let mut projected = projected.iter();
+
+        for line in &lines {
+            assert!(
+                projected.any(|projected| projected == line),
+                "case {case}: {line:?} missing from {ical:?}"
+            );
+        }
+
+        let again = GcalEvent::from_ical(ical.as_bytes()).unwrap();
+        assert_eq!(
+            again.extended_properties, event.extended_properties,
+            "case {case}"
+        );
+        assert_eq!(again.to_ical(), ical, "case {case}");
+
+        if between_characters {
+            let mut legacy = event.clone();
+            let private = &mut legacy.extended_properties.as_mut().unwrap().private;
+            private.retain(|key, _| !key.starts_with(EVENT_STASH_PREFIX));
+            private.insert(format!("{EVENT_STASH_PREFIX}0"), former.join("\n"));
+
+            assert_eq!(legacy.to_ical(), ical, "case {case}");
+        }
+    }
+}
+
+#[test]
+fn a_text_holding_a_marker_leaves_every_line_in_its_component() {
+    let zoned = |stamp: &str| {
+        Some(GcalEventDateTime {
+            date_time: Some(String::from(stamp)),
+            time_zone: Some(String::from("Europe/Paris")),
+            ..Default::default()
+        })
+    };
+
+    let mut series = event();
+    series.start = zoned("2026-08-14T09:00:00");
+    series.end = zoned("2026-08-14T10:00:00");
+    series.conference_data = Some(meet());
+
+    let mut exception = series.clone();
+    exception.recurrence.clear();
+    exception.summary = Some(String::from("Stand-up moved"));
+    exception.original_start_time = zoned("2026-08-21T09:00:00");
+
+    let mark = |event: &mut GcalEvent, field: usize, text: &str| {
+        let text = Some(String::from(text));
+
+        match field {
+            0 => event.ical_uid = text,
+            1 => event.summary = text,
+            2 => event.description = text,
+            3 => event.location = text,
+            4 => event.organizer.as_mut().unwrap().display_name = text,
+            5 => event.attendees[0].display_name = text,
+            _ => {
+                if let Some(conference) = &mut event.conference_data {
+                    conference.entry_points[0].label = text;
+                }
+            }
+        }
+    };
+
+    let document = series.to_ical_series(&[&exception]);
+    let read = GcalEvent::from_ical(document.as_bytes()).unwrap();
+
+    for marker in [
+        "END:VEVENT",
+        "END:VCALENDAR",
+        "BEGIN:VEVENT",
+        "BEGIN:VALARM",
+    ] {
+        for text in [marker.to_string(), format!("about {marker} here")] {
+            for field in 0..7 {
+                let mut marked = series.clone();
+                mark(&mut marked, field, &text);
+
+                let mut expected = read.clone();
+                mark(&mut expected, field, &text);
+
+                let document = marked.to_ical_series(&[&exception]);
+                let back = GcalEvent::from_ical(document.as_bytes())
+                    .unwrap_or_else(|err| panic!("{text:?} in field {field}: {err}"));
+                assert_eq!(back, expected, "{text:?} in field {field}:\n{document}");
+
+                let calendar = IcalCst::parse(&document).unwrap();
+                let count = |name: &str| {
+                    calendar
+                        .items
+                        .iter()
+                        .filter(|item| {
+                            matches!(item, IcalItem::Component(child) if is_named(child, name))
+                        })
+                        .count()
+                };
+                assert_eq!(count("VEVENT"), 2, "{text:?} in field {field}:\n{document}");
+                assert_eq!(
+                    count("VTIMEZONE"),
+                    1,
+                    "{text:?} in field {field}:\n{document}"
+                );
+                assert!(
+                    document.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n"),
+                    "{text:?} in field {field}:\n{document}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_wider_than_a_chunk_round_trips_whole() {
+    let wide = format!("X-WIDE:{}", "é".repeat(1500));
+    let nested = format!("NAME:{}", "日".repeat(1000));
+    let calendar = CALENDAR
+        .replace("CATEGORIES:work,daily\r\n", &format!("{wide}\r\n"))
+        .replace("NAME:Room 2\r\n", &format!("{nested}\r\n"));
+
+    let event = GcalEvent::from_ical(calendar.as_bytes()).unwrap();
+    let private = &event.extended_properties.as_ref().unwrap().private;
+    assert!(private.values().all(|chunk| chunk.len() <= MAX_STASH_CHUNK));
+
+    let ical = event.to_ical();
+    let lines = logical_lines(&ical);
+    assert!(lines.contains(&wide), "{ical}");
+    assert!(lines.contains(&nested), "{ical}");
+
+    let again = GcalEvent::from_ical(ical.as_bytes()).unwrap();
+    assert_eq!(again.extended_properties, event.extended_properties);
+}
+
+#[test]
+fn a_stash_over_the_budget_tells_which_lines_stay_out() {
+    let lines: Vec<String> = (0..40)
+        .map(|index| format!("X-LINE-{index}:{}", "a".repeat(1000)))
+        .collect();
+    let name = format!("NAME:{}", "b".repeat(2000));
+    let calendar = CALENDAR
+        .replace(
+            "CATEGORIES:work,daily\r\n",
+            &format!("{}\r\n", lines.join("\r\n")),
+        )
+        .replace("NAME:Room 2\r\n", &format!("{name}\r\n"))
+        .replace("END:VLOCATION\r\n", "END:VLOCATION\r\nX-AFTER:1\r\n");
+
+    let err = GcalEvent::from_ical(calendar.as_bytes()).unwrap_err();
+    let message = err.to_string();
+    let GcalEventIcalError::StashFull { event, left_out } = err else {
+        panic!("expected a full stash: {err}");
+    };
+
+    // NOTE: 29 lines fill the budget, and what follows them stays
+    // out unit by unit, the component whole, while the two short
+    // lines after it still find room.
+    let (kept, mut dropped) = lines.split_at(29);
+    let component = [
+        String::from("BEGIN:VLOCATION"),
+        String::from("UID:room-2"),
+        name,
+        String::from("END:VLOCATION"),
+    ];
+    assert_eq!(left_out.last().unwrap(), &component);
+
+    for unit in &left_out[..left_out.len() - 1] {
+        assert_eq!(unit, &dropped[..1]);
+        dropped = &dropped[1..];
+    }
+    assert!(dropped.is_empty());
+
+    assert_eq!(
+        stored(&event, EVENT_STASH_PREFIX),
+        format!("{}\nX-AFTER:1", kept.join("\n"))
+    );
+    assert_eq!(stored(&event, CALENDAR_STASH_PREFIX), "X-WR-CALNAME:Work");
+    assert_eq!(event.summary.as_deref(), Some("Stand-up"));
+
+    assert!(message.contains("X-LINE-29, X-LINE-30"), "{message}");
+    assert!(message.ends_with("X-LINE-39, VLOCATION"), "{message}");
+
+    let private = &event.extended_properties.as_ref().unwrap().private;
+    let total: usize = private.values().map(String::len).sum();
+    assert!(total <= MAX_STASH_TOTAL);
+}
+
+#[test]
+fn a_lead_time_past_what_fits_leaves_the_alarm_in_the_stash() {
+    // NOTE: the first overflows its product, the second the sum.
+    for trigger in ["-P99999999999999999W", "-P30000000000000W30000000000000W"] {
+        assert_eq!(lead_minutes(trigger), None, "{trigger}");
+
+        let calendar = CALENDAR.replace("TRIGGER:-PT15M", &format!("TRIGGER:{trigger}"));
+        let event = GcalEvent::from_ical(calendar.as_bytes()).unwrap();
+        assert!(event.reminders.as_ref().unwrap().overrides.is_empty());
+        assert!(stored(&event, EVENT_STASH_PREFIX).contains(trigger));
+    }
+}
+
 /// The stand-up of 11 August moved an hour later, on its own.
 const OVERRIDE: &str = concat!(
     "BEGIN:VEVENT\r\n",
@@ -66,10 +809,6 @@ const OVERRIDE: &str = concat!(
 
 /// The RECURRENCE-ID of the 24 November occurrence, in Paris.
 const PARIS_24: &str = "RECURRENCE-ID;TZID=Europe/Paris:20261124T140000";
-
-fn event() -> GcalEvent {
-    GcalEvent::from_ical(CALENDAR.as_bytes()).unwrap()
-}
 
 #[test]
 fn every_managed_field_survives_the_round_trip() {
@@ -463,15 +1202,6 @@ fn a_zoned_stamp_keeps_its_zone_so_a_series_expands_where_it_should() {
     assert_eq!(start.time_zone.as_deref(), Some("Europe/Paris"));
 }
 
-/// A timed boundary in Europe/Paris, its instant spelled `date_time`.
-fn paris(date_time: &str) -> Option<GcalEventDateTime> {
-    Some(GcalEventDateTime {
-        date_time: Some(String::from(date_time)),
-        time_zone: Some(String::from("Europe/Paris")),
-        ..Default::default()
-    })
-}
-
 /// A weekly series of four from 15 March 2027 at 09:00 in Paris, its
 /// boundaries spelled `start` and `end`.
 fn weekly(start: &str, end: &str) -> GcalEvent {
@@ -631,28 +1361,6 @@ fn a_non_vevent_component_is_refused_by_name() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("VTODO"), "unexpected error: {err}");
-}
-
-/// A Meet with a video and a phone entry point.
-fn meet() -> GcalConferenceData {
-    GcalConferenceData {
-        entry_points: vec![
-            GcalEntryPoint {
-                entry_point_type: Some(GcalEntryPointType::Video),
-                uri: Some(String::from("https://meet.example.org/abc-defg-hij")),
-                label: Some(String::from("meet.example.org/abc-defg-hij")),
-                ..GcalEntryPoint::default()
-            },
-            GcalEntryPoint {
-                entry_point_type: Some(GcalEntryPointType::Phone),
-                uri: Some(String::from("tel:+33-1-00-00-00-00")),
-                label: Some(String::from("+33 1 00 00 00 00")),
-                pin: Some(String::from("123456")),
-                ..GcalEntryPoint::default()
-            },
-        ],
-        ..GcalConferenceData::default()
-    }
 }
 
 #[test]
@@ -1113,15 +1821,6 @@ fn what_google_cannot_hold_of_a_series_is_named() {
         "{:?}",
         full.left_out
     );
-}
-
-/// The logical lines of a projected document, its folds resolved.
-fn logical_lines(document: &str) -> Vec<String> {
-    document
-        .replace("\r\n ", "")
-        .split("\r\n")
-        .map(str::to_string)
-        .collect()
 }
 
 #[test]

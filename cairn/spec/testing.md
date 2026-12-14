@@ -6,18 +6,13 @@ status: current
 
 # Testing
 
-Where the tests live and the hosts they run the coroutines on.
+Where the tests live and what they run against (GUIDELINES tests-002).
 
-### Requirement: Public-API tests live in tests/
-src/ SHALL keep only the unit tests of private items (the stash prefixes and chunk sizes, the lead time and instant helpers of the iCalendar bridge); every test going through the public API SHALL live in tests/, grouped by topic, each tests/*.rs one binary. A test needing a private item SHALL stay in src/, and the API SHALL NOT widen for a test.
+### Requirement: Two levels
+Unit tests SHALL live in src/, in the `#[cfg(test)] mod tests` closing the file of the items they test or its sibling tests.rs (the iCalendar bridge: src/v3/rest/events/ical/tests.rs), and SHALL need no network: the pure items (the serde of the resources and of the unknown enum values, the `Debug` redactions, the error envelope, the retry advice and the request builders, the iCalendar projection, stash and series) are called directly, sharing one `assert_keeps_unknown` in src/v3/rest/mod.rs. Integration tests SHALL run production code only, through the public API, against the Google test account: the live suite (tests/google.rs, ignored by default, run by CI on the pimalaya.org Workspace) runs the commands on an `app!` catalogue over io-net-std's net module, io-env-std's env module and io-time-std's time module, minting its token through io-oauth's `Oauth20Run`. No test SHALL stand a module in for the network inside a catalogue, nor put a peer on a socket.
 
-#### Scenario: A test of a public coroutine
-- GIVEN a test that runs `gcal_send` against canned replies
-- WHEN it is written
-- THEN it lives in tests/send.rs, on the scripted host, not in src/v3/send.rs
-
-### Requirement: The scripted hosts
-tests/scripted/mod.rs SHALL hold the hosts the offline suites share, with no network: `script` answers each request a coroutine asks over io-http's `Http` with the next canned reply, of the same kind, keeps the requests, and fails when a reply is left unasked; the test catalogues `blocking` (`app!`) and `futures` (`app_async!`) over the canned net module of tests/scripted/net.rs, which keeps every write and connection and hands each read the next canned response; `exchange` and `layered` run a coroutine inside io-http's real layer on the blocking catalogue over canned bytes and give the request as written on the wire; `refused` gives the output of a coroutine failing before it asks anything. The commands run on those catalogues; the live suite (tests/google.rs, ignored by default) runs them on an `app!` catalogue over io-net-std's net module, io-env-std's env module and io-time-std's time module, minting its token through io-oauth's `Oauth20Run`.
+### Requirement: Coroutines driven by hand
+A test of the public API that drives a coroutine by hand SHALL live in tests/, sharing the one hand driver of tests/scripted/mod.rs: `script` answers each request a coroutine asks over io-http's `Http` with the next canned reply, of the same kind, keeps the requests, and fails when a reply is left unasked; `exchange` answers its one request with a canned response and gives that request as io-http's serialiser writes it; `refused` gives the output of a coroutine failing before it asks anything. `GcalSession::run` is driven by hand over io-net's vocabulary in tests/client.rs, up to its first read.
 
 #### Scenario: A reply left unasked
 - GIVEN a script of two replies
