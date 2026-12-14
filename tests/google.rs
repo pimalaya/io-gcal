@@ -65,7 +65,7 @@
 //! only applies to a primary calendar and refuses the service account's
 //! own (403), leaving a human's whole agenda as the only target.
 
-use core::fmt::Debug;
+use core::{cell::Cell, fmt::Debug};
 
 use std::{
     borrow::Cow,
@@ -797,17 +797,21 @@ fn calendar_flow(client: &mut Live, principal: Principal) {
             events(client, &id, &summary);
 
             let other = calendar_create(client, &format!("{summary}-other"));
+            let deleted = Cell::new(false);
 
             with_cleanup(
                 client,
                 |client| {
                     event_move(client, &id, &other);
                     calendar_delete(client, &other);
+                    deleted.set(true);
                 },
                 |client| {
-                    if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &other)
-                        && !err.is_not_found()
-                    {
+                    if deleted.get() {
+                        return;
+                    }
+
+                    if let Err(err) = client.app.gcal_calendar_delete(&mut client.session, &other) {
                         report_leftover("calendar", &other, &err);
                     }
                 },
@@ -831,8 +835,12 @@ fn calendar_flow(client: &mut Live, principal: Principal) {
     );
 }
 
-/// Deletes a calendar the run created as a step, then reads it as not
-/// found.
+/// Deletes a calendar the run created as a step, then deletes it again,
+/// which Google refuses with a 400 `badRequest`.
+///
+/// Not a get read as not found: right after the deletion Google still
+/// answers a get with the whole calendar (CI run 49383717843 of
+/// 2026-12-14, both principals).
 fn calendar_delete(client: &mut Live, id: &str) {
     retry("calendar delete", || {
         client.app.gcal_calendar_delete(&mut client.session, id)
@@ -840,9 +848,9 @@ fn calendar_delete(client: &mut Live, id: &str) {
 
     let err = client
         .app
-        .gcal_calendar_get(&mut client.session, id)
-        .expect_err("a deleted calendar should not be found");
-    assert!(err.is_not_found(), "{err:?}");
+        .gcal_calendar_delete(&mut client.session, id)
+        .expect_err("a deleted calendar should not be deleted again");
+    assert_eq!(err.status(), Some(400), "{err:?}");
     assert!(!err.is_retryable(), "{err:?}");
 }
 
