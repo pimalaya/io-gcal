@@ -1,47 +1,42 @@
-//! Unsubscribe a user from a calendar (`calendarList.delete`).
+//! # Unsubscribe a user from a calendar (`calendarList.delete`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/delete>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::coroutine::HttpSend;
 use log::{debug, trace};
+use secrecy::SecretString;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::send::{GcalNoResponse, GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-};
+use crate::v3::send::{GcalNoResponse, GcalSendError, gcal_api_url, gcal_request, gcal_send};
 
 /// I/O-free coroutine removing one calendar from a user's calendar list
 /// (`calendarList.delete`).
-pub struct GcalCalendarListEntryDelete {
-    send: GcalSend<GcalNoResponse>,
-}
+///
+/// Sends the `calendarList.delete` request for the given calendar id.
+///
+/// This only unsubscribes the user; the calendar itself and its events
+/// are left untouched.
+///
+/// A DELETE lost with a reused connection fails with the network error
+/// that lost it, written once: io-http's layer never sends a write again,
+/// since its first attempt may have landed. Read the entry again before
+/// deleting it again: a landed deletion left nothing to delete, and a
+/// second one fails with a 404 or a 410.
+pub async fn gcal_calendar_list_entry_delete<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+) -> Result<GcalNoResponse, GcalSendError> {
+    debug!("prepare calendar list entry deletion");
+    trace!("calendar_id: {calendar_id:?}");
 
-impl GcalCalendarListEntryDelete {
-    /// Builds the `calendarList.delete` request for the given calendar
-    /// id.
-    ///
-    /// This only unsubscribes the user; the calendar itself and its
-    /// events are left untouched.
-    pub fn new(auth: &HttpAuthBearer, calendar_id: &str) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar list entry deletion");
-        trace!("calendar_id: {calendar_id:?}");
+    let url = gcal_api_url(&["users", "me", "calendarList", calendar_id])?;
+    let request = gcal_request(http_auth, "DELETE", url)?;
 
-        let url = gcal_api_url(&["users", "me", "calendarList", calendar_id])?;
-        let send = GcalSend::delete(auth, url);
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("calendar list entry deleted");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalCalendarListEntryDelete {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalNoResponse>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("calendar list entry deleted");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }

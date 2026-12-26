@@ -1,4 +1,4 @@
-//! Colours (`colors`): get.
+//! # Colours (`colors`): get
 //!
 //! The global palettes an event's `colorId` and a calendar list entry's
 //! `colorId` refer to.
@@ -43,4 +43,19 @@ pub struct GcalColorDefinition {
     /// The foreground colour to write on top of the background one.
     #[serde(default)]
     pub foreground: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::from_str;
+
+    use crate::v3::rest::colors::GcalColors;
+
+    #[test]
+    fn parses_empty_palettes() {
+        let colors: GcalColors = from_str("{}").unwrap();
+
+        assert!(colors.event.is_empty());
+        assert!(colors.calendar.is_empty());
+    }
 }

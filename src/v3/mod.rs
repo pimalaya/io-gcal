@@ -1,14 +1,12 @@
-//! Google Calendar API v3.
+//! # Google Calendar API v3
 //!
 //! `rest` mirrors the REST resource tree (`acl`, `calendarList`,
 //! `calendars`, `channels`, `colors`, `events`, `freebusy`,
-//! `settings`); the sibling modules hold the transport primitive, the
-//! query serializer and the optional std client.
+//! `settings`); the sibling modules hold the exchange, and the commands
+//! extending io-free's runners with the session they are lent.
 
-#[cfg(feature = "std")]
-pub mod client;
 #[cfg(feature = "client")]
-pub mod query;
+pub mod client;
 pub mod rest;
 #[cfg(feature = "client")]
 pub mod send;

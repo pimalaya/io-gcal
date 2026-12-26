@@ -38,9 +38,9 @@ Check the structure yourself against the strict rules (CAIRN.md §8): a discover
 
 - Run every cargo command through the nix devshell: `nix develop --command cargo <...>`.
 - Run `cargo fmt` on the crate after finishing code changes.
-- io-gcal is an I/O-free library: the coroutines take no stream and build on io-http's, and each layer sits behind a feature (`client` for the coroutines, `std` for the blocking client, `rustls-ring`, `rustls-aws` or `native-tls` for the full client, plus `ical` for the iCalendar bridge). Build both sides of a gate you touch.
+- io-gcal is an I/O-free library on io-free: the coroutines are `async fn`s asking io-http's `HttpSend` of their host, and each layer sits behind a feature (`client` for the coroutines and the `GcalRun` and `GcalRunAsync` commands, plus `ical` for the iCalendar bridge and `pim`, implying both, for the io-pim binding). The crate ships no client and picks no TLS provider. Tests come on two levels (cairn/spec/testing.md): unit tests in src/, coroutines of the public API driven by hand in tests/ through tests/scripted/mod.rs, and the live suite over io-net-std's net module; no test stands a module in for the network. Build both sides of a gate you touch.
 - Check the bare core too: `cargo build --no-default-features` and `--no-default-features --features client` must stay no_std, with no std leak.
-- The tree follows the API version: the version-agnostic coroutine contract stays at the crate root, everything else lives under `v3`, with one module per Calendar REST resource under `v3::rest`.
+- The tree follows the API version: everything lives under `v3`, with one module per Calendar REST resource under `v3::rest`.
 - Public items carry the `Gcal` domain prefix.
 - Never adjust production code to fit a test: adjust the test to match correct behaviour.
 - No em dashes in prose, per the Pimalaya guidelines.

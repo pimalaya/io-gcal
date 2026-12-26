@@ -124,3 +124,6 @@ An instance SHALL replace a listed one when both original starts are dates and t
 
 ### Requirement: What Google cannot hold of a series is named
 `GcalEventSeries::from_ical` SHALL drop nothing silently: it SHALL name, as its logical lines, every override whose RECURRENCE-ID carries a RANGE or does not read, every override beside an event that is no series, and every unit a stash goes without.
+
+### Requirement: The parser's own error names no type in the API
+`GcalEventIcalError::Parse` SHALL hold the error of ical-rs as `Box<dyn Error + Send + Sync>`, its message still printed, so that a breaking release of the parser is not one of this crate.

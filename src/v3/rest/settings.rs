@@ -1,4 +1,4 @@
-//! User settings (`settings`): list, get, watch.
+//! # User settings (`settings`): list, get, watch
 //!
 //! Settings are the read-only key/value preferences of the
 //! authenticated user, such as their default time zone or the first day

@@ -2,11 +2,10 @@
 
 Google Calendar API client library for Rust
 
-This library is composed of 3 feature-gated layers:
+This library is composed of 2 layers, all no_std, behind the `client` feature (enabled by default):
 
-- Low-level **I/O-free** coroutines (`client` feature, enabled by default): no_std-compatible state machines containing the whole Calendar API logic, usable anywhere
-- Mid-level **light client** (`std` feature): a standard, blocking client wrapping a stream you opened yourself
-- High-level **full client** (a TLS feature, `rustls-ring` by default): the light client plus TCP connections and TLS negotiations handled for you
+- Low-level **I/O-free** coroutines on [io-free](https://github.com/pimalaya/io-free): `async fn`s containing the whole Calendar API logic, each asking [io-http](https://github.com/pimalaya/io-http)'s `HttpSend` of its host, usable anywhere
+- High-level **commands**: `GcalRun` and `GcalRunAsync`, io-free's runners extended with one command per method, called on the application's `app!` catalogue with a `GcalSession` lent from command to command; the sockets, TLS and proxy belong to its net module ([io-net-std](https://github.com/pimalaya/io-net-std) ships one)
 
 ## Table of contents
 
@@ -22,18 +21,17 @@ This library is composed of 3 feature-gated layers:
 
 ## Features
 
-- **I/O-free coroutines**: no_std state machines with no sockets and no async runtime, resumable from any blocking, async or in-memory test harness (requires `client` feature, enabled by default).
+- **I/O-free coroutines**: plain `async fn`s with no socket, no async runtime and no forced I/O model; a host answers their HTTP requests with io-http's layer or an HTTP stack of its own (requires `client` feature, enabled by default).
 - **Events**: create, read, update and delete events, expand a recurring series into its instances, move an event between calendars, and create one from a plain sentence.
 - **Calendars**: create, read, update, delete, empty and hand over a calendar, and manage the list a user has subscribed to along with its colours, reminders and notifications.
 - **Sharing**: read and write the access control rules of a calendar.
 - **Free/busy**: ask when a set of calendars is busy, without reading any event.
 - **Push notifications**: open a channel on the events, the ACL, the calendar list or the settings, and close it when done.
 - **Incremental sync**: enumerate once, then pull only what changed with a sync token, re-baselining when it expires.
-- **Light client**: a standard, blocking client wrapping a stream you opened yourself (requires `std` feature).
-- **Full client** with **TLS** support:
-  - [Rustls](https://crates.io/crates/rustls) with ring crypto (requires `rustls-ring` feature, enabled by default)
-  - [Rustls](https://crates.io/crates/rustls) with aws crypto (requires `rustls-aws` feature)
-  - [Native TLS](https://crates.io/crates/native-tls) (requires `native-tls` feature)
+- **iCalendar** (`ical` feature): turn an event, or a series with its instances, into a VEVENT document and back, merged onto the server copy.
+- **io-pim backend** (requires `pim` feature): `pim::GcalPimConfig` serves the calendars and events of an account through the calendar capabilities of [io-pim](https://github.com/pimalaya/io-pim), on the `GcalSession` its caller lends.
+- **Bearer-token authentication**: requests carry the `Authorization: Bearer` value you provide; minting and refreshing it stays under your control.
+- **Commands** (requires `client` feature): `GcalRun` and `GcalRunAsync`, every Calendar REST method as a command of the application's catalogue, the connections of a session kept alive from command to command. The crate ships no client and picks no TLS provider: the catalogue's net module connects.
 
 > [!TIP]
 > I/O Google Calendar is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate the client layers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-gcal/latest/features).
@@ -63,6 +61,27 @@ The crate targets version 3 of the [Google Calendar API](https://developers.goog
 [settings]: https://developers.google.com/workspace/calendar/api/v3/reference/settings
 
 ## Usage
+
+An application declares its catalogue once with io-free's `app!`, then calls the commands of `GcalRun` on it, lending each a `GcalSession` that holds the credential and the connections kept from command to command:
+
+```rust,ignore
+use io_free::app;
+use io_gcal::v3::client::{GcalRun, GcalSession};
+use secrecy::SecretString;
+
+app! {
+    net: io_net_std;
+    env: io_env_std;
+}
+
+let mut app = App::new(&config);
+let mut session = GcalSession::new(SecretString::from("Bearer token"));
+
+let calendars = app.gcal_calendar_list_entry_list(&mut session, &Default::default())?;
+let events = app.gcal_event_list(&mut session, "primary", &Default::default())?;
+```
+
+An async catalogue (`app_async!`) runs the same commands through `GcalRunAsync`, each a `Send` future. A request no command covers runs `gcal_send` through `GcalSession::run` inside `app.run`.
 
 See documentation at [docs.rs](https://docs.rs/io-gcal/latest/io_gcal).
 

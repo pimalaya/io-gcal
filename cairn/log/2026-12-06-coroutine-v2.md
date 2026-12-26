@@ -1,0 +1,36 @@
+---
+cairn: log
+change: coroutine-v2
+landed: 2026-12-06
+---
+
+# io-gcal on io-free
+
+The crate left its own state machines (`GcalCoroutine::resume`, `GcalYield::WantsRead/WantsWrite`, `gcal_try!`) over io-http 0.9's `Http11Send` for io-free, per the owner's rulings of 2026-12-05 evening (io-free cairn/changes/family-migration) and born aligned with those of 2026-12-06 (io-free cairn/changes/family-alignment), reading like io-gtasks.
+
+**The coroutines.** The 38 methods are plain `async fn`s taking `Io<V>`, the `Authorization` header value as a `&SecretString`, then the arguments of master's `new`, bounded by `Yields<HttpSend>` only, named Domain-Target-Verb with a singular target. A collection-level method names the target its items are got as (`gcal_event_list`, `gcal_event_instance_list`, `gcal_acl_rule_list`, `gcal_calendar_list_entry_list`, `gcal_setting_list`), a `watch` the target of the listing it narrows; the list parameters follow, and `GcalEventsOrderBy` became `GcalEventOrderBy`. One exchange, `gcal_send`, sends what `gcal_request`, `gcal_request_json` or `gcal_request_with` built and parses the 2xx body or the Calendar error envelope. `GcalSendOutput`, src/coroutine.rs and every `keep_alive`, `GcalApiError`'s included, are gone: connections are the host's. The `ical` projection and the resource types did not change.
+
+**Redirects.** A redirect comes back as a value (`HttpRedirect::from_response`) and fails with `UnexpectedRedirect(url)`, the URL printed redacted through `HttpUrlLog` by the message and a hand-written `Debug`. Master failed any 3xx carrying a location with an `UnexpectedRedirect` that carried no URL; a 300, 304, 305 or 306 now fails as its status, `Api`.
+
+**Requests refused before anything is asked.** The `Authorization` value and a content type are checked for every control character (CR, LF, NUL, tab and DEL included) where the request is built, the etag for a control character; a method or a header name that is not a token, refused by io-http's serializer, reads as `InvalidRequest`, no byte written. Master refused CR, LF and NUL only, all three at the first resume through `Http11Send`.
+
+**Logs.** Request bodies (an event, a calendar, an ACL rule, a calendar list entry, a channel, a free/busy query) are no longer logged, where master traced each; the parsed response is still traced at completion. The URL logs through `HttpUrlLog`, its query values redacted, where master logged the whole URL. The list, watch, `events.quickAdd`, `events.move` and `calendars.transferOwnership` coroutines still trace their inputs at start, as master did.
+
+**The client.** `GcalClient`/`GcalClientAsync`, written once by `gcal_client_methods!` under `client` (no std, no pimalaya-stream), every method a Target_Verb default over `run` and `http_auth`, plus `raw`, where master's std client exposed inherent methods and no trait; `GcalClientError` with `Send`, `Transport` and `http_send_error`. `GcalClientStd` and `GcalClientStdOptions` under `std` wrap io-http's `HttpClientStd`: one connection per origin, 60 s reads where master's `connect` set 30 s, `http/1.1` offered by default, a redacting `Debug`. Its layer resends an idempotent request once when a reused connection fails before any byte of the response, where master never resent; the delta, the CHANGELOG and the docs of `is_precondition_failed` and the delete coroutines say what a resent write that had landed reads as.
+
+**Packaging.** The TLS features (`rustls-ring`, `rustls-aws`, `native-tls`, `vendored`) and `anyhow` go: the application enables a provider on pimalaya-stream; `default` is `client` and `std`. io-free, io-http, io-oauth (dev) and pimalaya-stream come by `[patch.crates-io]` git pins on their `coroutine-v2` branches; the live CI job runs with `--features ical` alone.
+
+**Capabilities moved.** requests: ADDED "Every method is an async fn asking HttpSend", "Names take a singular target", "A redirect is never followed", "The trace log redacts the URL", "Request bodies are never logged"; MODIFIED "An entity tag cannot end its header line", "No value of the caller adds a line to the request", "A refusal keeps what the server said", plus "before any request is asked" in "An id is one path segment" and the preamble naming `gcal_send` and its builders. resources: MODIFIED "A value outside an enum is kept" (`GcalEventOrderBy`). sync: the prose names `GcalEventListParams::show_deleted`. client, a new capability (cairn/spec/client.md): "The client trait pair runs coroutines over Http", "A host never follows a redirect", "The std client keeps one connection per origin". events-ical did not move.
+
+**Review.** The controller's fresh review of the port ran before landing; tasks.md does not itemise its findings, so none are listed here.
+
+**Verified.** Master's 220 unit and integration tests snapshotted with `--all-features`: 216 kept under their names, every assertion on written bytes kept through io-http's real layer, tests/paths.rs running each coroutine inside that layer; `reports_whether_a_refusal_leaves_the_connection_reusable` renamed `reads_a_refusal_the_same_whatever_the_connection`; `reports_a_reusable_connection`, `reports_a_closed_connection` and `swaps_its_stream` removed, outputs carrying no `keep_alive` and the std client holding no stream. Added: the exchange tests of src/v3/send.rs (`redirect_returns_unexpected_redirect`, `redirect_without_location_returns_api_error`, `header_value_holding_a_control_character_is_refused`, `head_refused_by_the_host_is_an_invalid_request` among them), the trait-pair tests of src/v3/client.rs, and `std_client_runs_raw_over_loopback` and `std_client_connect_failure_is_a_send_error`, which run `GcalClientStd::run` against a loopback server; `surfaces_an_api_error` also checks `http_send_error` is `None`. The live tests of tests/google.rs compile against the trait pair and were not run. `[[test]]` entries declare the feature each suite needs, so `--no-default-features --all-targets` builds.
+
+**Left open.**
+- Owner: whether io-http's layer should resend writes at all; a write whose first attempt landed reads 412, 404 or 410, or notifies twice (documented, no code change).
+- Owner: whether to drop the start traces of the list, watch, `events.quickAdd`, `events.move` and `calendars.transferOwnership` coroutines, which log tokens, `q`, the quick add `text`, the `destination` and the `new_data_owner` outside the URL redaction.
+- Owner: the naming of the collection-level methods and of `gcal_colors_get`; the REST resource as target (`gcal_acl_list`, `gcal_calendar_list_list`) is one rename away.
+- The content type is checked where the request is built here, left to the host's serializer in io-gtasks: the two crates are to be aligned one way.
+- The no_std check of `--no-default-features --features client` was built for the host target only, no bare-metal target.
+- Master's `//` comments in files the port did not rewrite: src/v3/rest/events/ical.rs (139), tests/events.rs (20), tests/google.rs (24), tests/query.rs (9), tests/send.rs (8), tests/acl.rs (4), tests/channels.rs (4), tests/calendars.rs (2), tests/paths.rs (2).
+- The consumers (neverest, calendula, carillon, the Android app) move in wave 4.

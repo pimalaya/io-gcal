@@ -1,19 +1,19 @@
-//! Replace an event (`events.update`).
+//! # Replace an event (`events.update`)
 //!
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events/update>
 
-use io_http::rfc6750::bearer::HttpAuthBearer;
+use io_free::{io::Io, vocab::Yields};
+use io_http::{
+    coroutine::HttpSend,
+    rfc3986::query::{http_query_append, http_query_is_false},
+};
 use log::{debug, trace};
+use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::{
-    coroutine::*,
-    gcal_try,
-    v3::{
-        query::{append_query_pairs, is_false},
-        rest::events::{GcalEvent, GcalSendUpdates},
-        send::{GcalSend, GcalSendError, GcalSendOutput, gcal_api_url},
-    },
+use crate::v3::{
+    rest::events::{GcalEvent, GcalSendUpdates},
+    send::{GcalSendError, gcal_api_url, gcal_request_json, gcal_send},
 };
 
 /// Query parameters for replacing an event (`events.update`).
@@ -33,54 +33,41 @@ pub struct GcalEventUpdateParams {
     pub max_attendees: Option<u32>,
     /// Whether the client supports attachments; they are dropped
     /// otherwise.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "http_query_is_false")]
     pub supports_attachments: bool,
 }
 
 /// I/O-free coroutine replacing an event (`events.update`).
-pub struct GcalEventUpdate {
-    send: GcalSend<GcalEvent>,
-}
+///
+/// Sends the `events.update` request, replacing the event of the given
+/// id as a whole: every field the event leaves unset is cleared.
+///
+/// `if_match` gates the write on the etag a read returned, so a
+/// concurrent change comes back as HTTP 412 rather than being
+/// overwritten; `None` overwrites unconditionally.
+pub async fn gcal_event_update<V: Yields<HttpSend>>(
+    io: Io<V>,
+    http_auth: &SecretString,
+    calendar_id: &str,
+    event_id: &str,
+    event: &GcalEvent,
+    params: &GcalEventUpdateParams,
+    if_match: Option<&str>,
+) -> Result<GcalEvent, GcalSendError> {
+    debug!("prepare calendar event for update");
+    trace!("calendar_id: {calendar_id:?}");
+    trace!("event_id: {event_id:?}");
+    trace!("params: {params:?}");
 
-impl GcalEventUpdate {
-    /// Builds the `events.update` request, replacing the event of the
-    /// given id as a whole: every field the event leaves unset is
-    /// cleared.
-    ///
-    /// `if_match` gates the write on the etag a read returned, so a
-    /// concurrent change comes back as HTTP 412 rather than being
-    /// overwritten; `None` overwrites unconditionally.
-    pub fn new(
-        auth: &HttpAuthBearer,
-        calendar_id: &str,
-        event_id: &str,
-        event: &GcalEvent,
-        params: &GcalEventUpdateParams,
-        if_match: Option<&str>,
-    ) -> Result<Self, GcalSendError> {
-        debug!("prepare calendar event for update");
-        trace!("calendar_id: {calendar_id:?}");
-        trace!("event_id: {event_id:?}");
-        trace!("event: {event:?}");
-        trace!("params: {params:?}");
+    let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id])?;
+    http_query_append(&mut url, params)?;
 
-        let mut url = gcal_api_url(&["calendars", calendar_id, "events", event_id])?;
-        append_query_pairs(&mut url, params);
+    let request = gcal_request_json(http_auth, "PUT", url, event, if_match)?;
 
-        let send = GcalSend::put_json_if_match(auth, url, event, if_match)?;
+    let out = gcal_send(io, request).await?;
 
-        Ok(Self { send })
-    }
-}
+    debug!("event updated");
+    trace!("out: {out:?}");
 
-impl GcalCoroutine for GcalEventUpdate {
-    type Yield = GcalYield;
-    type Return = Result<GcalSendOutput<GcalEvent>, GcalSendError>;
-
-    fn resume(&mut self, arg: Option<&[u8]>) -> GcalCoroutineState<Self::Yield, Self::Return> {
-        let out = gcal_try!(&mut self.send, arg);
-        debug!("event updated");
-        trace!("out: {out:?}");
-        GcalCoroutineState::Complete(Ok(out))
-    }
+    Ok(out)
 }
