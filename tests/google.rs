@@ -1682,7 +1682,7 @@ fn pim_calendar(client: &mut PimLive, id: &str, summary: &str) {
         description: Some(None),
         color: Some(Some("#0088aa")),
     };
-    pim_retry("calendar update", || app.calendar_update(backends, &params));
+    pim_fresh("calendar update", || app.calendar_update(backends, &params));
 
     let listed = pim_retry("calendar list", || {
         app.calendar_list(backends, &PimCollectionListParams)
@@ -1851,6 +1851,28 @@ fn pim_get(client: &mut PimLive, calendar: &str, id: &str) -> Result<PimItem, Pi
 #[cfg(feature = "pim")]
 fn pim_retry<T>(what: &str, call: impl FnMut() -> Result<T, PimError>) -> T {
     pim_try(what, call).unwrap_or_else(|err| panic!("{what}: {err:?}"))
+}
+
+/// [`pim_retry`] for the first call on a calendar just created, whose id
+/// Google may answer with a 404 for some seconds after it gave it.
+#[cfg(feature = "pim")]
+fn pim_fresh<T>(what: &str, mut call: impl FnMut() -> Result<T, PimError>) -> T {
+    let unknown = |err: &PimError| {
+        let origin = err.origin.as_ref()?.downcast_ref::<GcalSendError>()?;
+        (origin.status() == Some(404)).then_some(())
+    };
+
+    for _ in 0..15 {
+        match pim_try(what, &mut call) {
+            Err(err) if unknown(&err).is_some() => {
+                eprintln!("{what}: calendar not known yet");
+                thread::sleep(Duration::from_secs(2));
+            }
+            result => return result.unwrap_or_else(|err| panic!("{what}: {err:?}")),
+        }
+    }
+
+    pim_retry(what, call)
 }
 
 /// Runs `call`, retrying with exponential backoff while the binding codes
